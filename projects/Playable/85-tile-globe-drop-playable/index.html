@@ -1,0 +1,1211 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
+<title>Bubble Word Drop · 3D Pinecone Playable</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #061024; overflow: hidden;
+    display: flex; align-items: center; justify-content: center;
+    font-family: "Arial Rounded MT Bold", "Helvetica Neue", system-ui, sans-serif;
+  }
+  #stage-wrap {
+    position: relative;
+    width: min(100vw, calc(100vh * 9 / 16));
+    height: min(100vh, calc(100vw * 16 / 9));
+    box-shadow: 0 18px 60px rgba(0, 0, 0, 0.65);
+    border-radius: 14px;
+    overflow: hidden;
+    background: #0a2048;
+  }
+  canvas {
+    display: block; width: 100%; height: 100%;
+    touch-action: none; cursor: pointer;
+  }
+  #mute-btn {
+    position: absolute; bottom: calc(5.25% - 17px); right: 16px; z-index: 10;
+    width: 34px; height: 34px; border-radius: 50%;
+    border: 1.8px solid rgba(165, 240, 255, 0.88);
+    background: linear-gradient(180deg, rgba(36, 98, 178, 0.82), rgba(14, 48, 112, 0.86));
+    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35), inset 0 2px 4px rgba(195, 248, 255, 0.35);
+    color: #eafaff;
+    display: flex; align-items: center; justify-content: center;
+    cursor: pointer; padding: 0;
+    backdrop-filter: blur(4px);
+  }
+  #mute-btn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+  #mute-btn:active { transform: scale(0.92); }
+</style>
+</head>
+<body>
+<div id="stage-wrap">
+  <canvas id="game"></canvas>
+  <button id="mute-btn" aria-label="Toggle Sound" title="Sound On/Off">
+    <svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor" stroke="none"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 6a8.5 8.5 0 0 1 0 12"/></svg>
+  </button>
+</div>
+<script>
+(() => {
+  const W = 450, H = 800;
+  const CX = 225, CY = 468;
+  const TRAY_Y = 58, TRAY_W = 194, SHELF_Y = 122;
+  const TRAY_X = [21, 235];
+  const LEFT_WORDS = ['FOX', 'WISH', 'STAR'];
+  const RIGHT_WORDS = ['BACH', 'PEARL'];
+  const FILLER = 'GUHFTCNJAOPKZEXVBMSDRLQWY';
+  const ROT_SPEED = 0.09;
+
+  // 9-ring symmetrical 3D pinecone (125 bubbles)
+  const GLOBE_RINGS = [
+    [0,  56, -172,  7, 24],
+    [1,  96, -129, 12, 24],
+    [2, 124,  -86, 16, 24],
+    [3, 140,  -43, 18, 24],
+    [4, 146,    0, 19, 24],
+    [5, 140,   43, 18, 24],
+    [6, 124,   86, 16, 24],
+    [7,  96,  129, 12, 24],
+    [8,  56,  172,  7, 24],
+  ];
+
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const muteBtn = document.getElementById('mute-btn');
+  let dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+  }
+  resize();
+  window.addEventListener('resize', resize);
+
+  // Store CTA handler (uses platform SDK adapter if packaged, else MRAID/FB/Google/fallback)
+  function openStoreCTA() {
+    if (window.__PLAYABLE_SDK__ && typeof window.__PLAYABLE_SDK__.openStore === 'function') {
+      window.__PLAYABLE_SDK__.openStore();
+      return;
+    }
+    try {
+      if (window.mraid && typeof window.mraid.open === 'function') {
+        window.mraid.open('https://apps.apple.com/us/app/id6833274128');
+        return;
+      }
+      if (window.FbPlayableAd && typeof window.FbPlayableAd.onCTAClick === 'function') {
+        window.FbPlayableAd.onCTAClick();
+        return;
+      }
+      if (window.ExitApi && typeof window.ExitApi.exit === 'function') {
+        window.ExitApi.exit();
+        return;
+      }
+    } catch (_) {}
+    window.open('https://apps.apple.com/us/app/id6833274128', '_blank');
+  }
+
+  // Asset loader (supports inlined base64 assets from build_platforms.py)
+  const imgs = {};
+  const INLINED = window.__INLINED_ASSETS__ || {};
+  function loadImg(key, src) {
+    const im = new Image();
+    im.src = INLINED[src] || src;
+    imgs[key] = im;
+    return im;
+  }
+  loadImg('bubble', 'assets/bubble_frozen.png');
+  loadImg('fishpot', 'assets/fishpot1.png');
+  loadImg('grid', 'assets/MSSK-1793614052362.png');
+  loadImg('logo', 'assets/logo.png');
+  loadImg('cover_mandala', 'assets/cover_mandala.jpg');
+  loadImg('cover_heart', 'assets/cover_heart.jpg');
+  loadImg('hand', 'assets/hand.png');
+  for (const ch of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') {
+    loadImg('L_' + ch, `assets/Letter_${ch}_Color.png`);
+    loadImg('U_' + ch, `assets/Alphabet_${ch}_1.png`);
+  }
+
+  // Real ASMR Audio Engine (HTMLAudio BGM + WebAudio SFX with dataUriToArrayBuffer)
+  let audioCtx = null;
+  let muted = false;
+  const audioBufs = {};
+  let bgmEl = null;
+  let bgmStarted = false;
+  const SFX_FILES = [
+    ['tap', 'assets/tap.mp3'],
+    ['splash', 'assets/splash.mp3'],
+    ['bomb', 'assets/bomb.mp3'],
+    ['cross', 'assets/cross.mp3'],
+    ['chain', 'assets/chain.mp3'],
+    ['rainbow', 'assets/rainbow.mp3'],
+    ['win', 'assets/win.mp3'],
+  ];
+  function dataUriToArrayBuffer(uri) {
+    const comma = uri.indexOf(',');
+    const b64 = comma >= 0 ? uri.slice(comma + 1) : uri;
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes.buffer;
+  }
+  function loadAudioBuffers(ac) {
+    for (const [key, src] of SFX_FILES) {
+      if (audioBufs[key]) continue;
+      audioBufs[key] = 'loading';
+      const url = INLINED[src] || src;
+      const abPromise = url.startsWith('data:')
+        ? Promise.resolve().then(() => dataUriToArrayBuffer(url))
+        : fetch(url).then(r => r.arrayBuffer());
+      abPromise
+        .then(ab => ac.decodeAudioData(ab))
+        .then(buf => { audioBufs[key] = buf; })
+        .catch(() => { audioBufs[key] = null; });
+    }
+  }
+  function startBgm() {
+    if (bgmStarted || muted) return;
+    if (!bgmEl) {
+      bgmEl = new Audio(INLINED['assets/bgm.mp3'] || 'assets/bgm.mp3');
+      bgmEl.loop = true;
+    }
+    bgmEl.volume = muted ? 0 : 0.26;
+    const p = bgmEl.play();
+    if (p && typeof p.then === 'function') {
+      p.then(() => { bgmStarted = true; }).catch(() => {});
+    } else {
+      bgmStarted = true;
+    }
+  }
+  function playBuf(key, gainVal = 0.65, rate = 1.0) {
+    const ac = ensureAudio();
+    const buf = audioBufs[key];
+    if (!ac || !buf || typeof buf === 'string') return false;
+    const src = ac.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = rate;
+    const g = ac.createGain();
+    g.gain.value = gainVal;
+    src.connect(g);
+    g.connect(ac.destination);
+    src.start(0);
+    return true;
+  }
+  function ensureAudio() {
+    if (muted) return null;
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) {
+        audioCtx = new AC();
+        loadAudioBuffers(audioCtx);
+      }
+    }
+    if (audioCtx && audioCtx.state === 'suspended') {
+      audioCtx.resume().catch(() => {});
+    }
+    if (!bgmStarted) startBgm();
+    return audioCtx;
+  }
+  const ICON_ON = '<svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor" stroke="none"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 6a8.5 8.5 0 0 1 0 12"/></svg>';
+  const ICON_OFF = '<svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor" stroke="none"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>';
+  function applyMuteState() {
+    muteBtn.innerHTML = muted ? ICON_OFF : ICON_ON;
+    if (bgmEl) {
+      bgmEl.volume = muted ? 0 : 0.26;
+      if (muted && !bgmEl.paused) bgmEl.pause();
+      else if (!muted && bgmStarted && bgmEl.paused) bgmEl.play().catch(() => {});
+    }
+  }
+  muteBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    muted = !muted;
+    applyMuteState();
+  });
+  window.__PLAYABLE_SET_MUTED__ = (m) => {
+    muted = !!m;
+    applyMuteState();
+  };
+
+  function playTone(f0, f1, dur, gain = 0.14, type = 'sine', delay = 0) {
+    const ac = ensureAudio();
+    if (!ac) return;
+    const now = ac.currentTime + delay;
+    const osc = ac.createOscillator();
+    const g = ac.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(f0, now);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(30, f1), now + dur);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(gain, now + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    osc.connect(g);
+    g.connect(ac.destination);
+    osc.start(now);
+    osc.stop(now + dur + 0.02);
+  }
+  function playPop(pitch = 1.0) {
+    if (!playBuf('tap', 0.74, pitch)) {
+      playTone(340 * pitch, 780 * pitch, 0.09, 0.18, 'sine');
+    }
+    playBuf('splash', 0.48, 0.95 + (pitch - 1) * 0.5);
+  }
+  function playRatchetTick(step = 0) {
+    const f = Math.max(1100, 2200 - step * 90);
+    playTone(f, f * 0.68, 0.030, 0.13, 'triangle');
+  }
+  function playExplosion(kind) {
+    const key = kind === 'bomb' ? 'bomb' : (kind === 'chain' ? 'chain' : 'rainbow');
+    if (!playBuf(key, 0.86, 1.0)) {
+      if (kind === 'bomb') {
+        playTone(170, 42, 0.28, 0.26, 'sawtooth');
+      } else {
+        playTone(520, 1280, 0.20, 0.19, 'sine');
+      }
+    }
+    playBuf('splash', 0.52, 1.05);
+  }
+  function playWordComplete() {
+    playBuf('win', 0.78, 1.0);
+    [523.25, 659.25, 783.99, 1046.5].forEach((n, i) => playTone(n, n * 1.01, 0.26, 0.10, 'sine', i * 0.05));
+  }
+
+  // Game State
+  let t = 0;
+  let lastTs = performance.now();
+  let score = 0;
+  let wordsDone = 0;
+  const totalWords = LEFT_WORDS.length + RIGHT_WORDS.length;
+  let wordIdx = [0, 0];
+  let filledSlots = [[], []];
+  let slotHitAt = [[], []];
+  let trayHaloAt = [-9, -9];
+  let lastActionT = 0;
+  let comboCount = 0;
+  let shakeMag = 0;
+  let flashAlpha = 0;
+  let flashCol = '#ffffff';
+  let endcardAt = null;
+  let pineconeSnap = null;
+  let hasInteracted = false;
+
+  const ringAngles = new Array(9).fill(0);
+  const ringVel = new Array(9).fill(0);
+  const ringRatchetAccum = new Array(9).fill(0);
+
+  const bubbles = [];
+  const flights = [];
+  const bursts = [];
+  const lightningArcs = [];
+  const callouts = [];
+
+  // Background micro-bubbles
+  const bgBubbles = Array.from({ length: 42 }, (_, i) => ({
+    x: (i * 73 + 29) % W,
+    y: (i * 137 + 41) % H,
+    r: 1.8 + (i % 5) * 0.7,
+    sp: 22 + (i % 4) * 7,
+  }));
+
+  function currentWord(side) {
+    const list = side === 0 ? LEFT_WORDS : RIGHT_WORDS;
+    return wordIdx[side] < list.length ? list[wordIdx[side]] : null;
+  }
+
+  function neededLetters() {
+    const need = [];
+    for (let s = 0; s < 2; s++) {
+      const w = currentWord(s);
+      if (!w) continue;
+      for (let i = 0; i < w.length; i++) {
+        if (!filledSlots[s][i]) need.push({ ch: w[i], side: s, slot: i });
+      }
+    }
+    return need;
+  }
+
+  function initCluster() {
+    let idx = 0;
+    for (const [rowIdx, ringR, latY, nB, rB] of GLOBE_RINGS) {
+      const phase = (rowIdx % 2 === 1) ? (Math.PI / nB) : 0;
+      for (let k = 0; k < nB; k++) {
+        const lon = -Math.PI + phase + k * (2 * Math.PI / nB);
+        const nCh = (idx % 3 === 0) ? 1 : 2;
+        const chars = [];
+        for (let m = 0; m < nCh; m++) {
+          chars.push(FILLER[(idx * 3 + m) % FILLER.length]);
+        }
+        bubbles.push({
+          idx, rowIdx, ringR, latY, lon, r: rB,
+          x: CX, y: CY, z: 0, persp: 1, openScale: 1,
+          chars, alive: true, ptype: 'normal',
+          press: 0, wobbleAt: -9, spawnAt: -9,
+        });
+        idx++;
+      }
+    }
+    // Seed initial needed letters & 3 opening power-ups on front-facing bubbles
+    seedNeededLetters();
+    const frontCands = bubbles.filter(b => Math.cos(b.lon) > 0.55 && Math.abs(b.latY) <= 90);
+    if (frontCands[1]) frontCands[1].ptype = 'bomb';
+    if (frontCands[4]) frontCands[4].ptype = 'chain';
+    if (frontCands[7]) frontCands[7].ptype = 'rainbow';
+  }
+
+  function seedNeededLetters() {
+    const need = neededLetters();
+    const front = bubbles.filter(b => b.alive && b.ptype === 'normal' && Math.cos(b.lon + ringAngles[b.rowIdx]) > 0.35);
+    if (!front.length) return;
+    for (const item of need) {
+      const exists = front.some(b => b.chars.includes(item.ch));
+      if (!exists) {
+        const pick = front[Math.floor(Math.random() * front.length)];
+        const slotIdx = pick.chars.findIndex(c => c !== '');
+        pick.chars[slotIdx >= 0 ? slotIdx : 0] = item.ch;
+      }
+    }
+  }
+
+  initCluster();
+
+  function update3D(dt) {
+    const draggingRow = (dragState && dragState.moved) ? dragState.row : -1;
+    for (let r = 0; r < 9; r++) {
+      const dir = (r % 2 === 0) ? 1 : -1;
+      if (r !== draggingRow) {
+        ringAngles[r] += (dir * ROT_SPEED + ringVel[r]) * dt;
+        ringVel[r] *= Math.exp(-5.0 * dt);
+      }
+      if (Math.abs(ringVel[r]) > 0.35) {
+        ringRatchetAccum[r] += Math.abs(ringVel[r]) * dt;
+        if (ringRatchetAccum[r] > 0.24) {
+          ringRatchetAccum[r] = 0;
+          playRatchetTick(Math.floor(Math.random() * 6));
+        }
+      }
+    }
+
+    const camD = 780;
+    for (const b of bubbles) {
+      const ry = ringAngles[b.rowIdx];
+      let y0 = b.latY, rRing = b.ringR, openSc = 1;
+      if (t < 1.55) {
+        const uS = Math.max(0, Math.min(1, (t - 0.20) / 1.35));
+        const eS = 0.5 - 0.5 * Math.cos(Math.PI * uS);
+        const ovS = uS > 0.78 ? 0.055 * Math.exp(-6 * (uS - 0.78)) * Math.sin(14 * (uS - 0.78)) : 0;
+        if (b.rowIdx === 4) {
+          const u0 = Math.max(0, Math.min(1, t / 0.22));
+          openSc = 0.45 + 0.55 * (1 - (1 - u0) ** 2.4);
+          y0 = 0;
+        } else {
+          y0 = b.latY * (eS + ovS);
+          openSc = Math.max(0, Math.min(1, (Math.abs(y0) - 6) / 26));
+          rRing = b.ringR * (0.90 + 0.10 * eS);
+        }
+      }
+      const x0 = rRing * Math.sin(b.lon);
+      const z0 = rRing * Math.cos(b.lon);
+      const cy = Math.cos(ry), sy = Math.sin(ry);
+      const x1 = x0 * cy + z0 * sy;
+      const z1 = -x0 * sy + z0 * cy;
+      const persp = camD / Math.max(180, camD - z1);
+      b.x = CX + x1 * persp;
+      b.y = CY + y0 * persp;
+      b.z = z1;
+      b.persp = persp;
+      b.openScale = openSc;
+      b.press *= Math.exp(-12 * dt);
+    }
+  }
+
+  function triggerRipple(cx, cy, amp = 0.18) {
+    for (const nb of bubbles) {
+      if (!nb.alive) continue;
+      const d = Math.hypot(nb.x - cx, nb.y - cy);
+      if (d > 4 && d < 98 && t - nb.wobbleAt > 0.42) {
+        nb.wobbleAt = t + d / 480;
+        nb.wobbleAmp = amp * (1 - d / 98);
+      }
+    }
+  }
+
+  function matchLettersFromBubble(b, isAoE = false, targetCharIdx = -1) {
+    if (!b.alive) return false;
+    const need = neededLetters();
+    let matchedAny = false;
+    for (let j = 0; j < b.chars.length; j++) {
+      if (!isAoE && targetCharIdx >= 0 && j !== targetCharIdx) continue;
+      const ch = b.chars[j];
+      if (!ch) continue;
+      const mIdx = need.findIndex(n => n.ch === ch);
+      if (mIdx !== -1) {
+        matchedAny = true;
+        const match = need.splice(mIdx, 1)[0];
+        b.chars[j] = '';
+        filledSlots[match.side][match.slot] = true;
+        slotHitAt[match.side][match.slot] = t + 0.36;
+        const w = currentWord(match.side);
+        const step = Math.min(34, 176 / w.length);
+        const startX = TRAY_X[match.side] + TRAY_W / 2 - step * (w.length - 1) / 2;
+        flights.push({
+          ch, sx: b.x, sy: b.y,
+          tx: startX + match.slot * step, ty: TRAY_Y + 34,
+          side: match.side, wIdx: wordIdx[match.side], slot: match.slot,
+          age: 0, dur: 0.36,
+        });
+        if (!wordCompleting[match.side] && filledSlots[match.side].filter(Boolean).length === w.length) {
+          wordCompleting[match.side] = true;
+          setTimeout(() => {
+            wordCompleting[match.side] = false;
+            wordsDone++;
+            score += 120;
+            trayHaloAt[match.side] = t;
+            playWordComplete();
+            callouts.push({ text: ['AWESOME!', 'AMAZING!', 'SUPER!'][wordsDone % 3], age: 0 });
+            wordIdx[match.side]++;
+            filledSlots[match.side] = [];
+            slotHitAt[match.side] = [];
+            seedNeededLetters();
+            if (wordsDone >= totalWords && endcardAt === null) {
+              pineconeSnap = captureSnapshot();
+              endcardAt = t + 0.55;
+              if (window.__PLAYABLE_SDK__ && typeof window.__PLAYABLE_SDK__.onEnd === 'function') {
+                window.__PLAYABLE_SDK__.onEnd();
+              }
+            }
+          }, 360);
+        }
+        if (!isAoE) break; // One tap consumes one matched letter; bubble stays alive if others remain!
+      }
+    }
+    return matchedAny;
+  }
+
+  function triggerPop(b, col = '#bff4ff', forceFullPop = true) {
+    if (!b.alive) return;
+    matchLettersFromBubble(b, forceFullPop);
+    if (forceFullPop || b.chars.every(c => !c)) {
+      b.alive = false;
+      bursts.push({ x: b.x, y: b.y, r: b.r * b.persp, age: 0, col });
+      score += 15;
+    } else {
+      score += 10;
+    }
+  }
+
+  function triggerPowerup(b) {
+    const pt = b.ptype;
+    playExplosion(pt);
+    shakeMag = pt === 'bomb' ? 9 : 6;
+    flashAlpha = 0.24;
+    flashCol = pt === 'bomb' ? '#ffd080' : (pt === 'rainbow' ? '#e5b8ff' : '#96f2ff');
+    score += 45;
+    callouts.push({ text: pt === 'bomb' ? 'BOOM!' : (pt === 'chain' ? 'ZAP!' : 'PRISM!'), age: 0 });
+
+    const targets = bubbles.filter(nb => nb.alive && nb.idx !== b.idx && nb.z > -10);
+    if (pt === 'bomb') {
+      targets.sort((a, c) => Math.hypot(a.x - b.x, a.y - b.y) - Math.hypot(c.x - b.x, c.y - b.y));
+      targets.slice(0, 7).forEach((tb, k) => setTimeout(() => triggerPop(tb, '#ffd27d'), k * 45));
+    } else if (pt === 'chain') {
+      targets.sort((a, c) => Math.hypot(a.x - b.x, a.y - b.y) - Math.hypot(c.x - b.x, c.y - b.y));
+      let prev = b;
+      targets.slice(0, 5).forEach((tb, k) => {
+        lightningArcs.push({ x0: prev.x, y0: prev.y, x1: tb.x, y1: tb.y, age: 0 });
+        prev = tb;
+        setTimeout(() => triggerPop(tb, '#9ff2ff'), k * 55);
+      });
+    } else {
+      // Rainbow clears matching needed letters across front
+      const needSet = new Set(neededLetters().map(n => n.ch));
+      const matched = targets.filter(tb => tb.chars.some(c => needSet.has(c)));
+      const picks = (matched.length >= 3 ? matched : targets).slice(0, 6);
+      picks.forEach((tb, k) => {
+        lightningArcs.push({ x0: b.x, y0: b.y, x1: tb.x, y1: tb.y, age: 0, col: '#f2b8ff' });
+        setTimeout(() => triggerPop(tb, '#efbaff'), k * 50);
+      });
+    }
+    triggerPop(b, flashCol);
+    setTimeout(() => {
+      seedNeededLetters();
+      // Spawn a new powerup if few remain
+      const aliveFront = bubbles.filter(bb => bb.alive && bb.z > 20 && bb.ptype === 'normal');
+      if (aliveFront.length > 6 && !bubbles.some(bb => bb.alive && bb.ptype !== 'normal')) {
+        const pick = aliveFront[Math.floor(Math.random() * aliveFront.length)];
+        pick.ptype = ['bomb', 'chain', 'rainbow'][Math.floor(Math.random() * 3)];
+      }
+      if (bubbles.filter(bb => bb.alive).length <= 12 && endcardAt === null) {
+        pineconeSnap = captureSnapshot();
+        endcardAt = t + 0.4;
+      }
+    }, 320);
+  }
+
+  function handleTap(px, py) {
+    if (endcardAt !== null && t >= endcardAt) {
+      if (py >= 645 && py <= 735 && px >= 75 && px <= 375) {
+        openStoreCTA();
+      }
+      return;
+    }
+    // Persistent bottom DOWNLOAD CTA button hit-test
+    if (py >= 734 && py <= 786 && px >= CX - 108 && px <= CX + 108) {
+      openStoreCTA();
+      return;
+    }
+    // Check top-right or persistent mini CTA
+    const frontSorted = bubbles.filter(b => b.alive && b.z > -10 && b.openScale > 0.3)
+      .sort((a, c) => c.z - a.z);
+    for (const b of frontSorted) {
+      if (Math.hypot(px - b.x, py - b.y) <= b.r * b.persp * 0.98) {
+        hasInteracted = true;
+        lastActionT = t;
+        b.press = 0.28;
+        triggerRipple(b.x, b.y, b.ptype !== 'normal' ? 0.24 : 0.16);
+        if (b.ptype !== 'normal') {
+          comboCount++;
+          playPop(1 + (comboCount % 6) * 0.08);
+          triggerPowerup(b);
+        } else {
+          // Pick the exact letter under (px, py) when a bubble holds 2 letters
+          const activeIndices = [];
+          for (let j = 0; j < b.chars.length; j++) if (b.chars[j]) activeIndices.push(j);
+          let targetCharIdx = activeIndices.length ? activeIndices[0] : -1;
+          if (activeIndices.length >= 2) {
+            const rr = b.r * b.persp * b.openScale;
+            const offs = [[-0.34, 0.04], [0.34, -0.04]];
+            let bestD = 1e9;
+            for (let k = 0; k < activeIndices.length; k++) {
+              const lx = b.x + rr * offs[k][0];
+              const ly = b.y + rr * offs[k][1];
+              const d = Math.hypot(px - lx, py - ly);
+              if (d < bestD) { bestD = d; targetCharIdx = activeIndices[k]; }
+            }
+          }
+          const hadMatch = matchLettersFromBubble(b, false, targetCharIdx);
+          if (hadMatch) {
+            comboCount++;
+            playPop(1 + (comboCount % 6) * 0.08);
+            if (b.chars.every(c => !c)) {
+              b.alive = false;
+              bursts.push({ x: b.x, y: b.y, r: b.r * b.persp, age: 0, col: '#bff4ff' });
+              score += 15;
+            } else {
+              score += 10; // Remaining letter stays alive inside the bubble!
+            }
+            // Every 4th matched tap charges a random front bubble into a powerup
+            if (comboCount % 4 === 0) {
+              const cands = bubbles.filter(bb => bb.alive && bb.z > 30 && bb.ptype === 'normal');
+              if (cands.length) {
+                cands[Math.floor(Math.random() * cands.length)].ptype = ['bomb', 'chain', 'rainbow'][comboCount % 3];
+              }
+            }
+            setTimeout(seedNeededLetters, 60);
+          } else {
+            // Non-matching letter just jelly-bounces
+            playPop(0.88);
+            b.press = 0.20;
+          }
+        }
+        return;
+      }
+    }
+  }
+
+  // Pointer drag-to-spin individual ring + tap detection
+  let dragState = null;
+  function toLocal(e) {
+    const rect = canvas.getBoundingClientRect();
+    const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+    const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+    return {
+      x: (clientX - rect.left) * (W / rect.width),
+      y: (clientY - rect.top) * (H / rect.height),
+    };
+  }
+  canvas.addEventListener('pointerdown', (e) => {
+    ensureAudio();
+    try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+    const p = toLocal(e);
+    // Find closest ring by Y (generous hit band around pinecone)
+    let bestRow = 4, bestDy = 999;
+    for (const [rIdx, , latY] of GLOBE_RINGS) {
+      const dy = Math.abs(p.y - (CY + latY));
+      if (dy < bestDy) { bestDy = dy; bestRow = rIdx; }
+    }
+    dragState = { startX: p.x, startY: p.y, lastX: p.x, lastT: performance.now(), row: bestDy < 55 ? bestRow : -1, moved: false };
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!dragState || dragState.row < 0) return;
+    const p = toLocal(e);
+    const nowMs = performance.now();
+    const dtMove = Math.max(0.008, (nowMs - dragState.lastT) / 1000);
+    const dx = p.x - dragState.lastX;
+    if (Math.hypot(p.x - dragState.startX, p.y - dragState.startY) > 6) {
+      dragState.moved = true;
+      hasInteracted = true;
+      lastActionT = t;
+    }
+    if (dragState.moved) {
+      const dAng = dx * 0.013;
+      ringAngles[dragState.row] += dAng;
+      ringVel[dragState.row] = Math.max(-5.5, Math.min(5.5, dAng / dtMove));
+    }
+    dragState.lastX = p.x;
+    dragState.lastT = nowMs;
+  });
+  function endDrag(e) {
+    if (!dragState) return;
+    const p = toLocal(e);
+    if (!dragState.moved) {
+      handleTap(p.x, p.y);
+    }
+    dragState = null;
+  }
+  canvas.addEventListener('pointerup', endDrag);
+  window.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', () => { dragState = null; });
+
+  function captureSnapshot() {
+    const off = document.createElement('canvas');
+    off.width = W; off.height = H;
+    off.getContext('2d').drawImage(canvas, 0, 0, W, H);
+    return off;
+  }
+
+  function drawBackground() {
+    const grad = ctx.createLinearGradient(0, 0, 0, H);
+    grad.addColorStop(0, '#2c9ad8');
+    grad.addColorStop(0.28, '#166bb5');
+    grad.addColorStop(1, '#09275e');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+
+    // Arctic surface glow
+    const sun = ctx.createRadialGradient(CX, 24, 10, CX, 24, 180);
+    sun.addColorStop(0, 'rgba(180, 248, 255, 0.35)');
+    sun.addColorStop(1, 'rgba(180, 248, 255, 0)');
+    ctx.fillStyle = sun;
+    ctx.fillRect(0, 0, W, 240);
+
+    // Shelf bar
+    ctx.fillStyle = 'rgba(195, 244, 255, 0.92)';
+    ctx.fillRect(0, SHELF_Y, W, 14);
+    ctx.fillStyle = 'rgba(82, 190, 235, 0.92)';
+    ctx.fillRect(0, SHELF_Y + 14, W, 8);
+
+    // Rising micro-bubbles
+    for (const mb of bgBubbles) {
+      const yy = ((mb.y - t * mb.sp) % H + H) % H;
+      const xx = (mb.x + 8 * Math.sin(t * 1.4 + mb.r)) % W;
+      ctx.strokeStyle = 'rgba(215, 248, 255, 0.55)';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.arc(xx, yy, mb.r, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+
+  function drawTrays() {
+    for (let s = 0; s < 2; s++) {
+      const tx = TRAY_X[s];
+      const haloAge = t - trayHaloAt[s];
+      let potSc = 1;
+      if (haloAge >= 0 && haloAge < 0.52) {
+        const hu = haloAge / 0.52;
+        potSc = 1 + 0.055 * Math.sin(Math.PI * hu);
+        ctx.save();
+        ctx.strokeStyle = `rgba(255, 240, 145, ${0.88 * (1 - hu)})`;
+        ctx.lineWidth = 3;
+        const pad = 16 * hu;
+        roundRect(ctx, tx - pad, TRAY_Y - pad * 0.4, TRAY_W + pad * 2, 74 + pad * 0.8, 28, false, true);
+        ctx.restore();
+      }
+      if (imgs.fishpot.complete) {
+        const pw = TRAY_W * potSc, ph = 74 * potSc;
+        ctx.drawImage(imgs.fishpot, tx + (TRAY_W - pw) / 2, TRAY_Y + (74 - ph) / 2, pw, ph);
+      }
+      const w = currentWord(s);
+      if (w) {
+        const step = Math.min(34, 176 / w.length);
+        const startX = tx + TRAY_W / 2 - step * (w.length - 1) / 2;
+        for (let i = 0; i < w.length; i++) {
+          const ch = w[i];
+          const matched = !!filledSlots[s][i];
+          const lim = matched ? imgs['L_' + ch] : imgs['U_' + ch];
+          if (lim && lim.complete) {
+            ctx.save();
+            ctx.globalAlpha = matched ? 1.0 : 0.92;
+            let lPop = 1.0;
+            const sAge = t - (slotHitAt[s][i] || -99);
+            if (matched && sAge >= 0 && sAge < 0.42) {
+              lPop = 1 + 0.30 * Math.exp(-6.0 * sAge) * Math.sin(16.0 * sAge);
+            }
+            const lh = 26 * lPop;
+            const lw = lim.width * (lh / lim.height);
+            ctx.drawImage(lim, startX + i * step - lw / 2, TRAY_Y + 34 - lh / 2, lw, lh);
+            ctx.restore();
+          }
+        }
+      }
+    }
+    // Top-center score pill (5-slot box removed for cleaner spacing)
+    ctx.save();
+    ctx.fillStyle = 'rgba(14, 48, 112, 0.85)';
+    ctx.strokeStyle = 'rgba(165, 240, 255, 0.88)';
+    ctx.lineWidth = 1.8;
+    roundRect(ctx, CX - 86, 14, 172, 30, 15, true, true);
+    ctx.fillStyle = '#fff9e6';
+    ctx.font = 'bold 14.5px "Arial Rounded MT Bold", system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`★  ${wordsDone}/${totalWords} | ${score}`, CX, 29);
+    ctx.restore();
+  }
+
+  function roundRect(c, x, y, w, h, r, fill, stroke) {
+    c.beginPath();
+    c.moveTo(x + r, y);
+    c.arcTo(x + w, y, x + w, y + h, r);
+    c.arcTo(x + w, y + h, x, y + h, r);
+    c.arcTo(x, y + h, x, y, r);
+    c.arcTo(x, y, x + w, y, r);
+    c.closePath();
+    if (fill) c.fill();
+    if (stroke) c.stroke();
+  }
+
+  function drawPowerupBadge(b) {
+    const rr = b.r * b.persp;
+    const pulse = 1 + 0.08 * Math.sin(t * 5.5);
+    ctx.save();
+    ctx.translate(b.x, b.y);
+    ctx.scale(pulse, pulse);
+    if (b.ptype === 'bomb') {
+      // Luminous Fire-Amber Gem Bomb (replaces flat dark circle)
+      const g = ctx.createRadialGradient(-rr * 0.14, -rr * 0.16, rr * 0.08, 0, 0, rr * 0.56);
+      g.addColorStop(0, '#fff7b2');
+      g.addColorStop(0.45, '#ff9d2e');
+      g.addColorStop(1, '#e83d14');
+      ctx.fillStyle = g;
+      ctx.strokeStyle = '#ffe58f';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 1, rr * 0.48, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // Glossy highlight
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+      ctx.beginPath();
+      ctx.ellipse(-rr * 0.15, -rr * 0.15, rr * 0.16, rr * 0.09, -0.5, 0, Math.PI * 2);
+      ctx.fill();
+      // Sparkling 4-point star fuse on top-right
+      const sx = rr * 0.28, sy = -rr * 0.38, sr = 6.5;
+      ctx.fillStyle = '#fff59d';
+      ctx.beginPath();
+      ctx.moveTo(sx, sy - sr); ctx.lineTo(sx + sr * 0.35, sy - sr * 0.35);
+      ctx.lineTo(sx + sr, sy); ctx.lineTo(sx + sr * 0.35, sy + sr * 0.35);
+      ctx.lineTo(sx, sy + sr); ctx.lineTo(sx - sr * 0.35, sy + sr * 0.35);
+      ctx.lineTo(sx - sr, sy); ctx.lineTo(sx - sr * 0.35, sy - sr * 0.35);
+      ctx.closePath();
+      ctx.fill();
+    } else if (b.ptype === 'chain') {
+      ctx.fillStyle = '#ffe159';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(2, -rr * 0.56);
+      ctx.lineTo(-7, 1);
+      ctx.lineTo(0, 1);
+      ctx.lineTo(-3, rr * 0.56);
+      ctx.lineTo(8, -2);
+      ctx.lineTo(1, -2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      const cols = ['#ff6b9d', '#ffd95e', '#5ef2b6', '#72d8ff', '#c994ff'];
+      for (let k = 0; k < 5; k++) {
+        ctx.fillStyle = cols[k];
+        ctx.beginPath();
+        ctx.arc(Math.cos(k * 1.25 + t * 2) * rr * 0.22, Math.sin(k * 1.25 + t * 2) * rr * 0.22, rr * 0.24, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  const wordCompleting = [false, false];
+  let lockedHintIdx = -1;
+  let hintTarget = null;
+  function drawPinecone() {
+    const sorted = [...bubbles].sort((a, c) => a.z - c.z);
+    const needSet = new Set(neededLetters().map(n => n.ch));
+    const isValidHint = (b) => b && b.alive && b.z > 15 && b.openScale > 0.5 && (b.ptype !== 'normal' || b.chars.some(c => needSet.has(c)));
+    hintTarget = lockedHintIdx >= 0 ? bubbles[lockedHintIdx] : null;
+    if (!isValidHint(hintTarget)) {
+      hintTarget = null;
+      let bestHintDist = 1e9;
+      for (const b of bubbles) {
+        if (b.alive && b.z > 35 && b.openScale > 0.5 && (b.ptype !== 'normal' || b.chars.some(c => needSet.has(c)))) {
+          const d = Math.hypot(b.x - CX, b.y - CY);
+          if (d < bestHintDist) { bestHintDist = d; hintTarget = b; }
+        }
+      }
+      lockedHintIdx = hintTarget ? hintTarget.idx : -1;
+    }
+
+    for (const b of sorted) {
+      if (!b.alive || b.openScale <= 0.03) continue;
+      const isRear = b.z < -10;
+      let rr = b.r * b.persp * b.openScale;
+      if (rr < 2) continue;
+
+      // Subtle gentle breathing scale on the front-most matchable bubble
+      const isPrimaryHint = (hintTarget === b && t > 1.65 && endcardAt === null);
+      if (isPrimaryHint) {
+        rr *= 1 + 0.045 * Math.sin(t * 4.5);
+      }
+
+      ctx.save();
+      ctx.globalAlpha = isRear ? 0.24 : (0.76 + 0.24 * Math.max(0, Math.min(1, (b.z + 10) / 145)));
+      const wAge = t - b.wobbleAt;
+      const wPress = (wAge >= 0 && wAge < 0.45) ? (b.wobbleAmp || 0.16) * Math.exp(-6.5 * wAge) * Math.sin(18 * wAge) : 0;
+      const effPress = b.press + wPress;
+      if (imgs.bubble.complete && imgs.bubble.naturalWidth > 0) {
+        const sw = rr * 2 * (1 + 0.5 * effPress);
+        const sh = rr * 2 * (1 - effPress);
+        if (sw > 1 && sh > 1) {
+          ctx.drawImage(imgs.bubble, b.x - sw / 2, b.y - sh / 2, sw, sh);
+        }
+      }
+      if (isPrimaryHint) {
+        // Soft icy-gold rim sheen + tiny 4-point star sparkle
+        const sp = 0.5 + 0.5 * Math.sin(t * 4.5);
+        ctx.strokeStyle = `rgba(255, 244, 175, ${0.28 + 0.30 * sp})`;
+        ctx.lineWidth = 2.0;
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, rr * 0.98, 0, Math.PI * 2);
+        ctx.stroke();
+        const sx = b.x + rr * 0.62, sy = b.y - rr * 0.62, sr = 4.5 + 2.0 * sp;
+        ctx.fillStyle = `rgba(255, 252, 210, ${0.55 + 0.45 * sp})`;
+        ctx.beginPath();
+        ctx.moveTo(sx, sy - sr); ctx.lineTo(sx + sr * 0.32, sy - sr * 0.32);
+        ctx.lineTo(sx + sr, sy); ctx.lineTo(sx + sr * 0.32, sy + sr * 0.32);
+        ctx.lineTo(sx, sy + sr); ctx.lineTo(sx - sr * 0.32, sy + sr * 0.32);
+        ctx.lineTo(sx - sr, sy); ctx.lineTo(sx - sr * 0.32, sy - sr * 0.32);
+        ctx.closePath();
+        ctx.fill();
+      }
+      if (!isRear) {
+        if (b.ptype !== 'normal') {
+          drawPowerupBadge(b);
+        } else {
+          const activeChars = b.chars.filter(Boolean);
+          const n = activeChars.length;
+          const offs = n === 1 ? [[0, 0]] : [[-0.34, 0.04], [0.34, -0.04]];
+          for (let j = 0; j < n; j++) {
+            const ch = activeChars[j];
+            const lim = imgs['L_' + ch];
+            if (lim && lim.complete && lim.naturalWidth > 0) {
+              const lSz = rr * (n === 1 ? 0.90 : 0.64);
+              const lw = lim.width * (lSz / lim.height);
+              const lx = b.x + rr * offs[j][0];
+              const ly = b.y + rr * offs[j][1];
+              ctx.drawImage(lim, lx - lw / 2, ly - lSz / 2, lw, lSz);
+            }
+          }
+        }
+      }
+      ctx.restore();
+    }
+
+    // Smooth, jump-free Swipe-to-Spin + Tap Tutorial before first interaction
+    if (!hasInteracted && t > 1.65 && endcardAt === null) {
+      const u = ((t - 1.65) % 1.8) / 1.8;
+      const e = 0.5 - 0.5 * Math.cos(Math.PI * u);
+      const fade = Math.sin(Math.PI * u);
+      ctx.save();
+
+      // Instructional pill moved cleanly upward (y=166..200) into freed space above pinecone
+      ctx.fillStyle = 'rgba(12, 42, 98, 0.90)';
+      ctx.strokeStyle = 'rgba(165, 240, 255, 0.92)';
+      ctx.lineWidth = 1.8;
+      roundRect(ctx, CX - 152, 166, 304, 34, 17, true, true);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 13px "Arial Rounded MT Bold", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('↔  SWIPE ANY RING TO SPIN  ·  TAP LETTERS', CX, 183);
+
+      // Curved swipe guide arrows across the center ring
+      const swAlpha = 0.40 + 0.35 * Math.sin(t * 4.0);
+      ctx.strokeStyle = `rgba(145, 245, 255, ${swAlpha})`;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(CX - 82, CY + 6);
+      ctx.quadraticCurveTo(CX, CY - 10, CX + 82, CY + 6);
+      ctx.stroke();
+      ctx.fillStyle = `rgba(145, 245, 255, ${swAlpha})`;
+      ctx.beginPath();
+      ctx.moveTo(CX - 90, CY + 8); ctx.lineTo(CX - 76, CY - 1); ctx.lineTo(CX - 78, CY + 13); ctx.closePath(); ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(CX + 90, CY + 8); ctx.lineTo(CX + 76, CY - 1); ctx.lineTo(CX + 78, CY + 13); ctx.closePath(); ctx.fill();
+
+      // Smooth fade-in/glide/fade-out hand sprite along the center ring (never teleports)
+      if (imgs.hand.complete) {
+        const hx = CX - 68 + 136 * e;
+        const hy = CY + 8 - 8 * Math.sin(Math.PI * u);
+        ctx.globalAlpha = fade;
+        ctx.strokeStyle = 'rgba(165, 248, 255, 0.70)';
+        ctx.lineWidth = 6;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(CX - 68, CY + 8);
+        ctx.lineTo(hx, hy);
+        ctx.stroke();
+        const hw = 68;
+        const hh = imgs.hand.height * (hw / imgs.hand.width);
+        ctx.drawImage(imgs.hand, hx - hw * 0.18, hy - hh * 0.08, hw, hh);
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawFX(dt) {
+    // Bursts + crisp icy diamond shards for juicy pop feedback
+    for (let i = bursts.length - 1; i >= 0; i--) {
+      const p = bursts[i];
+      p.age += dt;
+      if (p.age > 0.45) { bursts.splice(i, 1); continue; }
+      const u = p.age / 0.45;
+      ctx.save();
+      ctx.strokeStyle = p.col;
+      ctx.globalAlpha = 1 - u;
+      ctx.lineWidth = 2.6 * (1 - u);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r * (0.9 + 1.2 * u), 0, Math.PI * 2);
+      ctx.stroke();
+      for (let k = 0; k < 6; k++) {
+        const ang = k * (Math.PI / 3) + 0.3;
+        const dist = p.r * (0.55 + 1.35 * u);
+        const sx = p.x + Math.cos(ang) * dist;
+        const sy = p.y + Math.sin(ang) * dist;
+        const sr = 4.2 * (1 - u);
+        ctx.fillStyle = k % 2 === 0 ? '#ffffff' : p.col;
+        ctx.beginPath();
+        ctx.moveTo(sx, sy - sr); ctx.lineTo(sx + sr * 0.7, sy);
+        ctx.lineTo(sx, sy + sr); ctx.lineTo(sx - sr * 0.7, sy);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // Lightning arcs
+    for (let i = lightningArcs.length - 1; i >= 0; i--) {
+      const a = lightningArcs[i];
+      a.age += dt;
+      if (a.age > 0.28) { lightningArcs.splice(i, 1); continue; }
+      ctx.save();
+      ctx.strokeStyle = a.col || '#b8f5ff';
+      ctx.globalAlpha = 1 - a.age / 0.28;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(a.x0, a.y0);
+      ctx.lineTo((a.x0 + a.x1) / 2 + (Math.random() - 0.5) * 18, (a.y0 + a.y1) / 2 + (Math.random() - 0.5) * 18);
+      ctx.lineTo(a.x1, a.y1);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 3.5s Idle Re-Prompt: gently re-show tapping hand on hintTarget if player pauses
+    if (hasInteracted && hintTarget && t - lastActionT > 3.5 && endcardAt === null && imgs.hand.complete && imgs.hand.naturalWidth > 0) {
+      const idleFade = Math.min(1, (t - lastActionT - 3.5) / 0.4);
+      const tapU = ((t - lastActionT - 3.5) % 1.1) / 1.1;
+      const tapBounce = Math.sin(Math.PI * Math.min(1, tapU * 1.4));
+      ctx.save();
+      ctx.globalAlpha = idleFade * 0.92;
+      const hw = 64;
+      const hh = imgs.hand.height * (hw / imgs.hand.width);
+      ctx.drawImage(imgs.hand, hintTarget.x - hw * 0.18, hintTarget.y + 8 * (1 - tapBounce) - hh * 0.08, hw, hh);
+      ctx.restore();
+    }
+    // Flying letters
+    for (let i = flights.length - 1; i >= 0; i--) {
+      const fl = flights[i];
+      fl.age += dt;
+      const u = Math.min(1, fl.age / fl.dur);
+      const e = 1 - (1 - u) ** 2.4;
+      const x = fl.sx + (fl.tx - fl.sx) * e + (fl.side === 0 ? -24 : 24) * Math.sin(Math.PI * e);
+      const y = fl.sy + (fl.ty - fl.sy) * e;
+      const lim = imgs['L_' + fl.ch];
+      if (lim && lim.complete) {
+        const lh = 26;
+        const lw = lim.width * (lh / lim.height);
+        ctx.drawImage(lim, x - lw / 2, y - lh / 2, lw, lh);
+      }
+      if (fl.age >= fl.dur) flights.splice(i, 1);
+    }
+    // Multi-colored video-style Callouts (thick dark outline + drop shadow + Q-bounce)
+    const calloutPal = ['#ffaa1e', '#ff64b9', '#ffd42e', '#2dd2ff', '#ff5050', '#5ae046', '#9d64ff'];
+    for (let i = callouts.length - 1; i >= 0; i--) {
+      const c = callouts[i];
+      c.age += dt;
+      if (c.age > 0.85) { callouts.splice(i, 1); continue; }
+      const sc = c.age < 0.16 ? 0.45 + 0.70 * (c.age / 0.16) : (1.0 + 0.14 * Math.exp(-8 * (c.age - 0.16)) * Math.sin(18 * (c.age - 0.16)));
+      ctx.save();
+      ctx.globalAlpha = c.age > 0.62 ? (0.85 - c.age) / 0.23 : 1;
+      ctx.translate(CX, 212);
+      ctx.scale(sc, sc);
+      ctx.font = 'bold 42px "Arial Rounded MT Bold", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const chars = [...c.text];
+      const step = 29;
+      const xStart = -step * (chars.length - 1) / 2;
+      for (let ci = 0; ci < chars.length; ci++) {
+        const cxC = xStart + ci * step;
+        const cyC = Math.sin(ci * 1.1) * 2.5;
+        // Drop shadow
+        ctx.fillStyle = 'rgba(8, 18, 48, 0.75)';
+        ctx.fillText(chars[ci], cxC, cyC + 4);
+        // Thick navy-black outline
+        ctx.lineWidth = 8;
+        ctx.lineJoin = 'round';
+        ctx.strokeStyle = '#0b2254';
+        ctx.strokeText(chars[ci], cxC, cyC);
+        // Multi-color glossy fill
+        ctx.fillStyle = calloutPal[ci % calloutPal.length];
+        ctx.fillText(chars[ci], cxC, cyC);
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawEndcard() {
+    if (endcardAt === null || t < endcardAt) return;
+    const p = Math.min(1, (t - endcardAt) / 0.5);
+    ctx.save();
+    ctx.fillStyle = `rgba(8, 16, 38, ${0.78 * p})`;
+    ctx.fillRect(0, 0, W, H);
+
+    // Logo
+    if (imgs.logo.complete) {
+      const lw = 332 * (0.88 + 0.12 * p);
+      const lh = imgs.logo.height * (lw / imgs.logo.width);
+      ctx.globalAlpha = p;
+      ctx.drawImage(imgs.logo, (W - lw) / 2, 44 + 14 * (1 - p), lw, lh);
+    }
+
+    // 3 distinct shape covers auto-carousel
+    const covers = [pineconeSnap, imgs.cover_mandala, imgs.cover_heart].filter(Boolean);
+    if (covers.length === 3) {
+      const elapsed = Math.max(0, t - endcardAt);
+      const step = Math.floor(elapsed / 1.45);
+      const u = Math.min(1, (elapsed % 1.45) / 0.36);
+      const e = 1 - (1 - u) ** 3;
+      const slots = [
+        [110, 412, 122, 217],
+        [225, 418, 168, 298],
+        [340, 412, 122, 217],
+      ];
+      const items = covers.map((img, i) => {
+        const cur = (i + step) % 3;
+        const prev = step > 0 ? (i + step - 1) % 3 : cur;
+        const [x0, y0, w0, h0] = slots[prev];
+        const [x1, y1, w1, h1] = slots[cur];
+        return {
+          img,
+          cx: x0 + (x1 - x0) * e,
+          cy: y0 + (y1 - y0) * e,
+          w: w0 + (w1 - w0) * e,
+          h: h0 + (h1 - h0) * e,
+        };
+      }).sort((a, b) => a.w - b.w);
+
+      for (const it of items) {
+        const x = it.cx - it.w / 2, y = it.cy - it.h / 2;
+        ctx.fillStyle = it.w > 145 ? 'rgba(145, 245, 255, 0.95)' : 'rgba(255, 255, 255, 0.85)';
+        roundRect(ctx, x - 4, y - 4, it.w + 8, it.h + 8, 11, true, false);
+        ctx.drawImage(it.img, x, y, it.w, it.h);
+      }
+    }
+
+    // Clean glossy emerald-teal DOWNLOAD pill (no play icon, no sliding sheen)
+    const pulse = 1 + 0.035 * Math.sin(t * 5);
+    const bw = 274 * pulse, bh = 60 * pulse;
+    const bx = W / 2 - bw / 2, by = 688 - bh / 2;
+    ctx.fillStyle = 'rgba(6, 36, 54, 0.85)';
+    roundRect(ctx, bx, by + 5, bw, bh, bh / 2, true, false);
+    ctx.fillStyle = '#00bca5';
+    ctx.strokeStyle = '#b9fcff';
+    ctx.lineWidth = 2.8;
+    roundRect(ctx, bx, by, bw, bh, bh / 2, true, true);
+    ctx.fillStyle = 'rgba(145, 255, 242, 0.35)';
+    roundRect(ctx, bx + 6, by + 4, bw - 12, bh / 2 - 4, bh / 4, true, false);
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `bold ${Math.round(26 * pulse)}px "Arial Rounded MT Bold", system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('DOWNLOAD', W / 2, 688);
+    ctx.restore();
+  }
+
+  function frame(now) {
+    const dt = Math.min(0.05, (now - lastTs) / 1000);
+    lastTs = now;
+    t += dt;
+
+    update3D(dt);
+    shakeMag *= Math.exp(-10 * dt);
+    flashAlpha *= Math.exp(-8 * dt);
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    if (shakeMag > 0.3) {
+      ctx.translate((Math.random() - 0.5) * shakeMag, (Math.random() - 0.5) * shakeMag);
+    }
+    drawBackground();
+    drawTrays();
+    drawPinecone();
+    drawFX(dt);
+    if (flashAlpha > 0.01) {
+      ctx.fillStyle = flashCol;
+      ctx.globalAlpha = flashAlpha;
+      ctx.fillRect(0, 0, W, H);
+      ctx.globalAlpha = 1;
+    }
+    // Persistent bottom DOWNLOAD CTA button during active gameplay
+    if (endcardAt === null || t < endcardAt) {
+      const pBtn = 1 + 0.028 * Math.sin(t * 4.5);
+      const bw = 196 * pBtn, bh = 40 * pBtn;
+      const bx = CX - bw / 2, by = 758 - bh / 2;
+      ctx.save();
+      ctx.fillStyle = 'rgba(6, 36, 54, 0.80)';
+      roundRect(ctx, bx, by + 3, bw, bh, bh / 2, true, false);
+      ctx.fillStyle = '#00bca5';
+      ctx.strokeStyle = '#b9fcff';
+      ctx.lineWidth = 2.2;
+      roundRect(ctx, bx, by, bw, bh, bh / 2, true, true);
+      ctx.fillStyle = 'rgba(145, 255, 242, 0.32)';
+      roundRect(ctx, bx + 4, by + 3, bw - 8, bh / 2 - 3, bh / 4, true, false);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `bold ${Math.round(17 * pBtn)}px "Arial Rounded MT Bold", system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('DOWNLOAD', CX, 758);
+      ctx.restore();
+    }
+
+    drawEndcard();
+    ctx.restore();
+
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
