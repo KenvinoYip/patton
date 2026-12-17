@@ -1,0 +1,1669 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
+<title>Bubble Word Drop — 3D Crystal Tower Playable</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #041020; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Rounded", "Arial Rounded MT Bold", sans-serif; }
+  #stage-wrap {
+    position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    background: radial-gradient(circle at 50% 35%, #0c2e54 0%, #041020 100%);
+  }
+  canvas { display: block; touch-action: none; cursor: pointer; }
+</style>
+</head>
+<body>
+<div id="stage-wrap">
+  <canvas id="game"></canvas>
+</div>
+<script src="./assets/audio_bank.js"></script>
+<script>
+(() => {
+  'use strict';
+
+  // ---- Store CTA Bridge (Ad-Network Ready: MRAID / FbPlayableAd / dapi / ExitApi / fallback) ----
+  const IOS_STORE_URL = 'https://apps.apple.com/app/id6833274128';
+  const ANDROID_STORE_URL = 'https://play.google.com/store/apps/details?id=com.game.bubble.word.drop';
+  function getStoreUrl() {
+    return /android/i.test(navigator.userAgent || '') ? ANDROID_STORE_URL : IOS_STORE_URL;
+  }
+  function openStore() {
+    if (window.__PLAYABLE_SDK__ && typeof window.__PLAYABLE_SDK__.openStore === 'function') {
+      try { window.__PLAYABLE_SDK__.openStore(); return; } catch (_) {}
+    }
+    const url = getStoreUrl();
+    try {
+      if (window.mraid && typeof window.mraid.open === 'function') { window.mraid.open(url); return; }
+      if (window.dapi && typeof window.dapi.openStoreUrl === 'function') { window.dapi.openStoreUrl(); return; }
+      if (window.FbPlayableAd && typeof window.FbPlayableAd.onCTAClick === 'function') { window.FbPlayableAd.onCTAClick(); return; }
+      if (window.ExitApi && typeof window.ExitApi.exit === 'function') { window.ExitApi.exit(); return; }
+      if (typeof window.install === 'function') { window.install(); return; }
+    } catch (_) {}
+    window.open(url, '_blank');
+  }
+
+  // ---- Logical Space (450 x 800 portrait) ----
+  const W = 450, H = 800;
+  const CX = 225, CY = 468;
+  const TRAY_X = [21, 235], TRAY_Y = 38, TRAY_W = 194, TRAY_H = 66;
+  const LAYER_H = 13.0;
+  const CAM_DIST = 460.0, FOCAL = 455.0;
+
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  let dpr = Math.min(2, window.devicePixelRatio || 1);
+  let viewScale = 1;
+
+  function resize() {
+    const vw = window.innerWidth, vh = window.innerHeight;
+    viewScale = Math.min(vw / W, vh / H);
+    const cw = Math.round(W * viewScale), ch = Math.round(H * viewScale);
+    canvas.style.width = cw + 'px';
+    canvas.style.height = ch + 'px';
+    dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = Math.round(cw * dpr);
+    canvas.height = Math.round(ch * dpr);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // ---- Math Helpers ----
+  const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+  const easeOutCubic = x => { x = clamp(x); return 1 - Math.pow(1 - x, 3); };
+  const smootherstep = x => { x = clamp(x); return x * x * x * (x * (x * 6 - 15) + 10); };
+  const deg2rad = d => d * Math.PI / 180;
+
+  // ---- Asset Loader ----
+  const IMG = { letters: {}, lettersDim: {} };
+  const ASSET_BASE = './assets/';
+  const coreAssets = [
+    ['logo', 'logo.png'],
+    ['fishpot', 'fishpot.png'],
+    ['hand', 'hand.png'],
+    ['bubble', 'bubble.png'],
+    ['card0', 'card_tower.jpg'],
+    ['card1', 'card_mandala.jpg'],
+    ['card2', 'card_heart.jpg'],
+  ];
+  const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  let loadedCount = 0;
+  const totalToLoad = coreAssets.length + ALPHABET.length * 2;
+
+  function loadImage(src, onDone) {
+    const im = new Image();
+    im.onload = () => { loadedCount++; onDone(im); };
+    im.onerror = () => { loadedCount++; onDone(null); };
+    const inlined = window.__INLINE_ASSETS__ && window.__INLINE_ASSETS__[src];
+    im.src = inlined || (ASSET_BASE + src);
+  }
+
+  for (const [k, f] of coreAssets) loadImage(f, im => { IMG[k] = im; if (k === 'bubble') buildBubbleSprites(); });
+  for (const ch of ALPHABET) {
+    loadImage('letters/' + ch + '.png', im => { IMG.letters[ch] = im; });
+    loadImage('letters_dim/' + ch + '.png', im => { IMG.lettersDim[ch] = im; });
+  }
+
+  // ---- Pre-baked Offscreen Sprites (ZERO shadowBlur in main loop -> 60fps smooth!) ----
+  const SPRITES = {};
+  function makeOffscreen(w, h, fn) {
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    fn(c.getContext('2d'), w, h);
+    return c;
+  }
+
+  function buildStaticSprites() {
+    // 1. Deep sapphire ocean backdrop
+    SPRITES.bg = makeOffscreen(W, H, (g) => {
+      const grd = g.createRadialGradient(CX, CY - 55, 20, CX, CY, 560);
+      grd.addColorStop(0, '#134c7d');
+      grd.addColorStop(0.55, '#0b2d52');
+      grd.addColorStop(1, '#041326');
+      g.fillStyle = grd;
+      g.fillRect(0, 0, W, H);
+      // Subtle ambient oceanic shimmer motes
+      let s = 1337;
+      const rnd = () => { s = (s * 16807) % 2147483647; return (s - 1) / 2147483646; };
+      for (let i = 0; i < 42; i++) {
+        const x = rnd() * W, y = rnd() * H, r = 0.8 + rnd() * 2.2;
+        g.fillStyle = `rgba(175,235,255,${(0.06 + rnd() * 0.14).toFixed(3)})`;
+        g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+      }
+      // Subtle top shelf line
+      g.fillStyle = 'rgba(165,230,255,0.22)';
+      g.fillRect(0, TRAY_Y + TRAY_H + 1, W, 1.5);
+    });
+
+    // 2. Feathered radial glow orbs (cyan, gold, magenta) for GPU-fast starlight FX
+    const makeGlow = (c0, c1, c2) => makeOffscreen(128, 128, (g) => {
+      const gr = g.createRadialGradient(64, 64, 2, 64, 64, 62);
+      gr.addColorStop(0, c0);
+      gr.addColorStop(0.35, c1);
+      gr.addColorStop(1, c2);
+      g.fillStyle = gr;
+      g.fillRect(0, 0, 128, 128);
+    });
+    SPRITES.glowCyan = makeGlow('rgba(235,254,255,0.95)', 'rgba(85,222,255,0.48)', 'rgba(40,180,255,0)');
+    SPRITES.glowGold = makeGlow('rgba(255,252,225,0.95)', 'rgba(255,200,65,0.52)', 'rgba(255,150,20,0)');
+    SPRITES.glowPink = makeGlow('rgba(255,235,255,0.95)', 'rgba(255,110,235,0.48)', 'rgba(200,60,255,0)');
+
+    // 3. 3D Faceted Glacial Crystal Star Power-Up (in-tower collectible!)
+    SPRITES.crystalPowerup = makeOffscreen(128, 128, (g) => {
+      g.drawImage(SPRITES.glowCyan, 0, 0, 128, 128);
+      // Outer crystalline ring
+      g.strokeStyle = 'rgba(210,252,255,0.9)';
+      g.lineWidth = 3;
+      g.beginPath(); g.arc(64, 64, 42, 0, Math.PI * 2); g.stroke();
+      // 8-point faceted diamond star
+      const drawFacetStar = (pts, rOuter, rInner) => {
+        for (let i = 0; i < pts; i++) {
+          const a0 = -Math.PI / 2 + i * (Math.PI * 2 / pts);
+          const aL = a0 - Math.PI / pts, aR = a0 + Math.PI / pts;
+          const ox = 64 + Math.cos(a0) * rOuter, oy = 64 + Math.sin(a0) * rOuter;
+          const lx = 64 + Math.cos(aL) * rInner, ly = 64 + Math.sin(aL) * rInner;
+          const rx = 64 + Math.cos(aR) * rInner, ry = 64 + Math.sin(aR) * rInner;
+          g.fillStyle = i % 2 === 0 ? '#ffffff' : '#b8f3ff';
+          g.beginPath(); g.moveTo(64, 64); g.lineTo(ox, oy); g.lineTo(lx, ly); g.closePath(); g.fill();
+          g.fillStyle = i % 2 === 0 ? '#68d5ff' : '#35a6ea';
+          g.beginPath(); g.moveTo(64, 64); g.lineTo(ox, oy); g.lineTo(rx, ry); g.closePath(); g.fill();
+        }
+      };
+      drawFacetStar(4, 38, 13);
+      g.save(); g.translate(64, 64); g.rotate(Math.PI / 4); g.translate(-64, -64);
+      drawFacetStar(4, 24, 9);
+      g.restore();
+    });
+
+    // 4. Hidden 3D Glacial Star Core (pure, zero background blob!)
+    SPRITES.glacialCore = makeOffscreen(240, 240, (g) => {
+      const cx = 120, cy = 120;
+      const drawStar = (pts, rO, rI, rot, cLight, cMid, cDark) => {
+        g.save(); g.translate(cx, cy); g.rotate(rot);
+        for (let i = 0; i < pts; i++) {
+          const a = -Math.PI / 2 + i * (Math.PI * 2 / pts);
+          const aL = a - Math.PI / pts, aR = a + Math.PI / pts;
+          const ox = Math.cos(a) * rO, oy = Math.sin(a) * rO;
+          const lx = Math.cos(aL) * rI, ly = Math.sin(aL) * rI;
+          const rx = Math.cos(aR) * rI, ry = Math.sin(aR) * rI;
+          g.fillStyle = cLight;
+          g.beginPath(); g.moveTo(0, 0); g.lineTo(ox, oy); g.lineTo(lx, ly); g.closePath(); g.fill();
+          g.fillStyle = cMid;
+          g.beginPath(); g.moveTo(0, 0); g.lineTo(ox, oy); g.lineTo(rx, ry); g.closePath(); g.fill();
+          g.strokeStyle = cDark; g.lineWidth = 1.1;
+          g.beginPath(); g.moveTo(0, 0); g.lineTo(ox, oy); g.stroke();
+        }
+        g.restore();
+      };
+      drawStar(4, 72, 20, Math.PI / 4, '#d9f8ff', '#5ec8f5', 'rgba(18,90,145,0.45)');
+      drawStar(4, 108, 28, 0, '#ffffff', '#8ee2ff', 'rgba(25,115,175,0.4)');
+    });
+  }
+
+  function buildBubbleSprites() {
+    const makeDisc = (tone) => makeOffscreen(140, 168, (g) => {
+      const cx = 70, cy = 70, r = 56, thick = 16;
+      // Soft drop shadow
+      g.fillStyle = 'rgba(2,12,26,0.34)';
+      g.beginPath(); g.ellipse(cx, cy + thick + 5, r * 0.96, r * 0.86, 0, 0, Math.PI * 2); g.fill();
+      // 3D crystal cylinder wall
+      const wallGrd = g.createLinearGradient(cx - r, cy, cx + r, cy);
+      if (tone === 'top') {
+        wallGrd.addColorStop(0, '#a8e3ff'); wallGrd.addColorStop(0.5, '#eefbff'); wallGrd.addColorStop(1, '#79c6f2');
+      } else if (tone === 'skirt') {
+        wallGrd.addColorStop(0, '#5a94c2'); wallGrd.addColorStop(0.5, '#8bc2e8'); wallGrd.addColorStop(1, '#4a80ad');
+      } else {
+        wallGrd.addColorStop(0, '#7ebde8'); wallGrd.addColorStop(0.5, '#c7ecff'); wallGrd.addColorStop(1, '#63a5d6');
+      }
+      g.fillStyle = wallGrd;
+      g.beginPath();
+      g.arc(cx, cy + thick, r, 0, Math.PI);
+      g.lineTo(cx - r, cy);
+      g.arc(cx, cy, r, Math.PI, 0, true);
+      g.closePath();
+      g.fill();
+
+      // Top frozen bubble face
+      if (IMG.bubble) {
+        g.save();
+        g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.clip();
+        g.drawImage(IMG.bubble, cx - r, cy - r, r * 2, r * 2);
+        if (tone === 'skirt') {
+          g.fillStyle = 'rgba(12,48,88,0.28)'; g.fillRect(cx - r, cy - r, r * 2, r * 2);
+        } else if (tone === 'buried') {
+          g.fillStyle = 'rgba(18,64,110,0.16)'; g.fillRect(cx - r, cy - r, r * 2, r * 2);
+        }
+        g.restore();
+      } else {
+        g.fillStyle = tone === 'top' ? '#8be2ff' : '#56a6d8';
+        g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.fill();
+      }
+      // Crisp bright crystal rim
+      g.strokeStyle = tone === 'top' ? 'rgba(235,252,255,0.92)' : 'rgba(175,228,255,0.65)';
+      g.lineWidth = tone === 'top' ? 3.2 : 2.0;
+      g.beginPath(); g.arc(cx, cy, r - 1.5, 0, Math.PI * 2); g.stroke();
+    });
+    SPRITES.discTop = makeDisc('top');
+    SPRITES.discBuried = makeDisc('buried');
+    SPRITES.discSkirt = makeDisc('skirt');
+  }
+  buildStaticSprites();
+  buildBubbleSprites();
+
+  // ---- Real Sample + WebAudio ASMR Crystal Sound Engine (zero-CORS, file:// & http:// ready!) ----
+  let audioCtx = null;
+  let audioMuted = false;
+  let introSfxStarted = false;
+  let bgmStarted = false;
+  let bgmGainNode = null;
+  const SFX_BUF = {};
+
+  function b64ToArrayBuffer(b64) {
+    const bin = atob(b64);
+    const len = bin.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes.buffer;
+  }
+
+  function initAudioEngine() {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      audioCtx = new AC();
+      const rawBank = window.__AUDIO_BANK__ || {};
+      for (const key of Object.keys(rawBank)) {
+        try {
+          audioCtx.decodeAudioData(b64ToArrayBuffer(rawBank[key]), (buf) => {
+            SFX_BUF[key] = buf;
+            if (key === 'intro' && !introSfxStarted && !audioMuted && audioCtx.state === 'running' && t < 1.80) {
+              playIntroWaterfall(t);
+            }
+          }, () => {});
+        } catch (_) {}
+      }
+    }
+  }
+  initAudioEngine();
+
+  function playSample(key, gainVal = 0.7, rate = 1.0, offset = 0) {
+    if (audioMuted || !audioCtx || audioCtx.state !== 'running' || !SFX_BUF[key]) return null;
+    try {
+      const src = audioCtx.createBufferSource();
+      src.buffer = SFX_BUF[key];
+      src.playbackRate.value = rate;
+      const g = audioCtx.createGain();
+      g.gain.value = gainVal;
+      src.connect(g); g.connect(audioCtx.destination);
+      src.start(0, Math.max(0, offset));
+      return src;
+    } catch (_) { return null; }
+  }
+
+  function playIntroWaterfall(offset = 0, duration = null) {
+    if (introSfxStarted || audioMuted || !SFX_BUF.intro || !audioCtx || audioCtx.state !== 'running') return;
+    if (offset >= SFX_BUF.intro.duration - 0.08) return;
+    introSfxStarted = true;
+    try {
+      const src = audioCtx.createBufferSource();
+      src.buffer = SFX_BUF.intro;
+      const g = audioCtx.createGain();
+      const now = audioCtx.currentTime;
+      g.gain.setValueAtTime(0.95, now);
+      if (duration) {
+        g.gain.setValueAtTime(0.85, now);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+      }
+      src.connect(g); g.connect(audioCtx.destination);
+      src.start(0, Math.max(0, offset), duration || undefined);
+    } catch (_) {}
+  }
+
+  function startBgmIfReady() {
+    if (bgmStarted || audioMuted || !SFX_BUF.bgm || !audioCtx || audioCtx.state !== 'running') return;
+    bgmStarted = true;
+    try {
+      const src = audioCtx.createBufferSource();
+      src.buffer = SFX_BUF.bgm;
+      src.loop = true;
+      bgmGainNode = audioCtx.createGain();
+      const now = audioCtx.currentTime;
+      bgmGainNode.gain.setValueAtTime(0.0001, now);
+      bgmGainNode.gain.linearRampToValueAtTime(0.18, now + 0.85);
+      src.connect(bgmGainNode); bgmGainNode.connect(audioCtx.destination);
+      src.start(0);
+    } catch (_) {}
+  }
+
+  function unlockAndPlayPending() {
+    if (!audioCtx || audioCtx.state !== 'running' || audioMuted) return;
+    if (!introSfxStarted && t < 1.70) {
+      playIntroWaterfall(t);
+    }
+    if (t >= 1.55) startBgmIfReady();
+  }
+
+  function setMutedState(m) {
+    audioMuted = !!m;
+    if (!audioMuted) {
+      ensureAudio();
+      if (bgmGainNode && audioCtx) bgmGainNode.gain.setTargetAtTime(0.18, audioCtx.currentTime, 0.08);
+    } else if (bgmGainNode && audioCtx) {
+      bgmGainNode.gain.setTargetAtTime(0.0001, audioCtx.currentTime, 0.05);
+    }
+  }
+  window.__PLAYABLE_SET_MUTED__ = setMutedState;
+
+  function ensureAudio() {
+    initAudioEngine();
+    if (!audioCtx) return;
+    if (audioCtx.state === 'suspended') {
+      audioCtx.resume().then(unlockAndPlayPending).catch(() => {});
+    } else {
+      unlockAndPlayPending();
+    }
+  }
+
+  function playTone(freq, dur, gainVal, type = 'sine', slideTo = null, delay = 0) {
+    if (audioMuted || !audioCtx || audioCtx.state !== 'running') return;
+    const now = audioCtx.currentTime + delay;
+    const osc = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, now);
+    if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, now + dur);
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(gainVal, now + 0.003);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+    osc.connect(g); g.connect(audioCtx.destination);
+    osc.start(now); osc.stop(now + dur + 0.02);
+  }
+
+  const PENTATONIC = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66];
+  function _emitTap(combo) {
+    // 1. Real physical ASMR bubble-pop sample, pitch-shifting upward with combo!
+    const rate = 0.94 + 0.075 * (combo % 7);
+    playSample('tap', 0.82, rate);
+    // 2. Crisp glassy marimba pentatonic harmonic pluck
+    const f = PENTATONIC[combo % PENTATONIC.length];
+    playTone(f, 0.13, 0.14, 'triangle', f * 1.03);
+    playTone(f * 2.0, 0.065, 0.055, 'sine', f * 2.12);
+    // 3. Elastic water-bubble upward bloop-chirp
+    playTone(f * 0.72, 0.038, 0.12, 'sine', f * 1.32);
+  }
+  function sfxTap(combo) {
+    if (audioMuted) return;
+    initAudioEngine();
+    if (!audioCtx) return;
+    if (audioCtx.state === 'suspended') {
+      audioCtx.resume().then(() => _emitTap(combo)).catch(() => {});
+    } else {
+      _emitTap(combo);
+    }
+  }
+  function sfxBowlLand(slot) {
+    // Delicate water-drop "plip!" when the letter splashes into the fishpot bowl (POP -> plip double-beat!)
+    const f = 920 + slot * 115;
+    playTone(f, 0.052, 0.095, 'sine', f * 1.38);
+  }
+  function sfxMismatch() {
+    playTone(210, 0.085, 0.075, 'sine', 155);
+  }
+  function sfxWordComplete() {
+    [523.25, 659.25, 783.99, 987.77, 1174.66].forEach((f, i) => {
+      playTone(f, 0.28, 0.13, 'triangle', f * 1.01, i * 0.048);
+    });
+  }
+  function sfxChainStage(stage) {
+    playSample('boom', 0.62, 0.94 + stage * 0.10);
+    const base = 420 + stage * 135;
+    playTone(base, 0.22, 0.16, 'triangle', base * 1.32);
+    playTone(base * 1.5, 0.16, 0.09, 'sine', base * 1.85, 0.03);
+  }
+  function sfxVictory() {
+    [261.63, 329.63, 392.0, 493.88, 587.33, 783.99, 1046.5].forEach((f, i) => {
+      playTone(f, 0.85, 0.10, 'triangle', f * 1.004, i * 0.06);
+    });
+  }
+
+  // ---- Game State & 3D Crystal Tower Construction ----
+  const WORD_QUEUE_L = ['STAR', 'GLOW', 'WISH', 'GOLD'];
+  const WORD_QUEUE_R = ['DROP', 'PEAK', 'BOOM', 'PLAY'];
+  const DECOY_LETTERS = 'BCFHIJLMNQUVXYZ';
+
+  let columns = [];
+  let introSwarm = [];
+  let totalBubbles = 0;
+  let remainingBubbles = 0;
+
+  const bowls = [
+    { wordIdx: 0, word: WORD_QUEUE_L[0], filled: [false, false, false, false], hitAt: -10 },
+    { wordIdx: 0, word: WORD_QUEUE_R[0], filled: [false, false, false, false], hitAt: -10 },
+  ];
+  let wordsCompleted = 0;
+  let manualTaps = 0;
+  let comboStep = 0;
+  let powerupCountUsed = 0;
+  let powerup2Spawned = false;
+  let activeChainRunning = false;
+  let powerupColIdx = 2; // First crystal power-up on upper-right ring-1!
+
+  let phase = 'intro'; // 'intro' -> 'play' -> 'victory' -> 'endcard'
+  let t = 0;
+  let victoryAt = -1;
+  let endcardAt = -1;
+  let counterHitAt = -10;
+  let lastActionAt = 0;
+  let shakeMag = 0;
+
+  // FX pools
+  const flights = [];     // { start, sx, sy, sr, tx, ty, ch, side, slot }
+  const ripples = [];     // { at, wx, wy }
+  const shards = [];      // { start, sx, sy, vx, vy, sz, col }
+  const glowBursts = [];  // { start, x, y, r, dur, kind }
+  const shockRings = [];  // { start, x, y, r0, r1, dur, col, lw }
+  const crossBeams = [];  // { start, x, y, dur, col }
+  const beamArcs = [];    // { start, x0, y0, x1, y1, dur, col }
+  const callouts = [];    // { start, text }
+  const deltas = [];      // { start, count }
+  const scheduled = [];   // { at, fn }
+
+  // Endcard carousel swipe state
+  let cardPos = 0;
+  let cardTarget = 0;
+  let cardAutoTimer = 0;
+  let dragStartX = null;
+  let dragMoved = false;
+
+  function buildTower() {
+    columns = [];
+    // 4 tight concentric rings: 1 + 6 + 12 + 18 = 37 columns -> 83 tactile 3D crystal bubbles (plenty for 4 words + 2 power-ups!)
+    const ringSpecs = [
+      { ring: 0, count: 1,  dist: 0,   r: 25.5, layers: 5, off: 0 },
+      { ring: 1, count: 6,  dist: 52,  r: 24.5, layers: 4, off: 0 },
+      { ring: 2, count: 12, dist: 102, r: 23.2, layers: 3, off: Math.PI / 12 },
+      { ring: 3, count: 18, dist: 152, r: 21.8, layers: 1, off: 0 },
+    ];
+    let idx = 0;
+    for (const rs of ringSpecs) {
+      for (let k = 0; k < rs.count; k++) {
+        const ang = -Math.PI / 2 + (rs.count > 1 ? k * (Math.PI * 2 / rs.count) : 0) + rs.off;
+        const wx = Math.cos(ang) * rs.dist;
+        const wy = Math.sin(ang) * rs.dist;
+        const stackLetters = [];
+        for (let z = 0; z < rs.layers; z++) {
+          stackLetters.push(DECOY_LETTERS[(idx * 5 + z * 7 + 3) % DECOY_LETTERS.length]);
+        }
+        columns.push({
+          index: idx, ring: rs.ring, wx, wy, r: rs.r,
+          maxLayers: rs.layers, stackH: rs.layers,
+          stackLetters, peelAt: -10, shakeAt: -10,
+          hasPowerup: false,
+        });
+        idx++;
+      }
+    }
+    // Seed ALL letters of STAR + DROP onto prominent center/mid top bubbles right from frame 0!
+    const seedSlots = [
+      [0, 'S'], [1, 'T'], [3, 'A'], [4, 'R'],
+      [5, 'D'], [6, 'R'], [8, 'O'], [10, 'P'],
+      // Also seed next words (GLOW + PEAK) onto second layers & ring-2 columns so board is always rich!
+      [7, 'G'], [9, 'L'], [11, 'O'], [12, 'W'],
+      [13, 'P'], [14, 'E'], [15, 'A'], [16, 'K'],
+    ];
+    for (const [ci, ch] of seedSlots) {
+      const c = columns[ci];
+      c.stackLetters[c.maxLayers - 1] = ch;
+    }
+    // Also place backup letters on lower layers of center columns so peeling reveals fresh valid letters!
+    const backup = 'STARGLOWWISHGOLDDROPPEAKBOOMPLAY';
+    for (let i = 0; i < 19; i++) {
+      const c = columns[i];
+      for (let z = 0; z < c.maxLayers - 1; z++) {
+        c.stackLetters[z] = backup[(i * 3 + z * 5) % backup.length];
+      }
+    }
+    // Place the glowing Crystal Star Power-Up on ring-1 column #2 (prominent upper-right of center!)
+    columns[powerupColIdx].hasPowerup = true;
+
+    totalBubbles = columns.reduce((acc, c) => acc + c.maxLayers, 0);
+    remainingBubbles = totalBubbles;
+
+    // Build 180 visual-only intro convergence swarm bubbles (dense vortex -> tucks cleanly into tower!)
+    introSwarm = [];
+    let s = 8484;
+    const rnd = () => { s = (s * 16807) % 2147483647; return (s - 1) / 2147483646; };
+    for (let i = 0; i < 180; i++) {
+      const ur = Math.pow(rnd(), 0.56);
+      const dist = 10 + ur * 158;
+      const ang = rnd() * Math.PI * 2;
+      const dome = Math.max(1, 4.2 * Math.pow(1 - ur, 1.2) + 0.6);
+      introSwarm.push({
+        wx: Math.cos(ang) * dist,
+        wy: Math.sin(ang) * dist,
+        tz: rnd() * dome * LAYER_H * 0.85,
+        rb: 21 - 3 * ur,
+        start: rnd() * 0.85,
+        dur: 0.48 + rnd() * 0.18,
+        h: 210 + rnd() * 230,
+        ch: ALPHABET[i % 26],
+        dim: dist > 118,
+      });
+    }
+  }
+  buildTower();
+
+  // ---- 3D Camera & Projection ----
+  const INTRO_DUR = 1.80;
+  function getCamera(now) {
+    const uTilt = smootherstep((now - 0.12) / (INTRO_DUR - 0.12));
+    const uSpin = 1 - Math.pow(1 - clamp(now / INTRO_DUR), 2.5);
+    const tilt = deg2rad(66 * (1 - uTilt) + 7 * uTilt);
+    const spin = deg2rad(320) * (1 - uSpin);
+    return { tilt, spin };
+  }
+
+  function project3D(wx, wy, wz, now, camPush = 0) {
+    const { tilt, spin } = getCamera(now);
+    const cs = Math.cos(spin), sn = Math.sin(spin);
+    const rx = wx * cs - wy * sn;
+    const ry = wx * sn + wy * cs;
+    const ct = Math.cos(tilt), st = Math.sin(tilt);
+    const cyV = ry * ct - wz * st;
+    const effDist = CAM_DIST - 26 * clamp(camPush);
+    const czV = effDist - (ry * st + wz * ct);
+    const persp = FOCAL / Math.max(110, czV);
+    return {
+      sx: CX + rx * persp,
+      sy: CY + 48 * (1 - ct) + cyV * persp,
+      persp, cz: czV,
+    };
+  }
+
+  function projectLayer(col, z, now, camPush, ox = 0, oy = 0) {
+    const maxL = Math.max(1, col.maxLayers - 1);
+    const fz = col.maxLayers > 1 ? z / maxL : 0;
+    const zCurve = 0.62 * fz + 0.38 * Math.pow(fz, 1.4);
+    const jitter = ((col.index * 7 + z * 5) % 11) * 0.008;
+    const dropStart = 0.02 + zCurve * 0.88 + (3 - col.ring) * 0.016 + jitter;
+    const age = now - dropStart;
+    if (age < 0) return null;
+    const targetWz = z * LAYER_H;
+    const fallDur = 0.46 + 0.08 * fz;
+    if (age < fallDur) {
+      const u = age / fallDur;
+      const inv = 1 - u;
+      const wz = targetWz + (290 + z * 12) * Math.pow(inv, 2.35);
+      const swirl = 0.38 * Math.pow(inv, 1.8);
+      const taper = 0.90 + 0.10 * (1 - Math.pow(inv, 1.6));
+      const cs = Math.cos(swirl), sn = Math.sin(swirl);
+      const wxS = (col.wx * cs - col.wy * sn) * taper;
+      const wyS = (col.wx * sn + col.wy * cs) * taper;
+      const scMul = 0.20 + 0.80 * (1 - Math.pow(inv, 2.0));
+      const p = project3D(wxS, wyS, wz, now, camPush);
+      return { sx: p.sx, sy: p.sy, sr: col.r * p.persp * scMul, cz: p.cz, falling: true };
+    } else {
+      const la = age - fallDur;
+      const wz = targetWz + (la < 0.18 ? 0.7 * Math.exp(-16 * la) * Math.sin(10 * la) : 0);
+      const p = project3D(col.wx + ox, col.wy + oy, wz, now, camPush);
+      return { sx: p.sx, sy: p.sy, sr: col.r * p.persp, cz: p.cz, falling: false };
+    }
+  }
+
+  // ---- Gameplay Logic ----
+  function findNeededMatch(ch) {
+    for (let side = 0; side < 2; side++) {
+      const b = bowls[side];
+      for (let i = 0; i < b.word.length; i++) {
+        if (!b.filled[i] && b.word[i] === ch) return { side, slot: i };
+      }
+    }
+    return null;
+  }
+
+  function ensurePlayableLetters() {
+    // Guarantee every currently needed letter exists on at least one exposed top bubble
+    const alive = columns.filter(c => c.stackH > 0 && !c.hasPowerup);
+    if (!alive.length) return;
+    const needed = [];
+    for (const b of bowls) {
+      for (let i = 0; i < b.word.length; i++) {
+        if (!b.filled[i]) needed.push(b.word[i]);
+      }
+    }
+    const surfaceChars = new Set(alive.map(c => c.stackLetters[c.stackH - 1]));
+    for (const ch of needed) {
+      if (!surfaceChars.has(ch)) {
+        // Assign to a non-needed surface bubble cleanly
+        const cand = alive.find(c => !needed.includes(c.stackLetters[c.stackH - 1]));
+        if (cand) {
+          cand.stackLetters[cand.stackH - 1] = ch;
+          surfaceChars.add(ch);
+        }
+      }
+    }
+  }
+
+  function spawnShards(sx, sy, count, col = '#d8f8ff') {
+    for (let i = 0; i < count; i++) {
+      const a = (i / count) * Math.PI * 2 + Math.random() * 0.5;
+      const spd = 48 + Math.random() * 88;
+      shards.push({ start: t, sx, sy, vx: Math.cos(a) * spd, vy: Math.sin(a) * spd - 26, sz: 3.5 + Math.random() * 2.8, col });
+    }
+  }
+
+  function bowlSlotPos(side, slot, wordLen) {
+    const step = wordLen <= 4 ? 35 : 29;
+    const tx = TRAY_X[side] + TRAY_W / 2 - ((wordLen - 1) * step) / 2 + slot * step;
+    const ty = TRAY_Y + 34;
+    return { tx, ty };
+  }
+
+  function spawnSecondPowerupIfReady() {
+    if (powerup2Spawned || phase !== 'play') return;
+    if (wordsCompleted >= 2 || powerupCountUsed >= 1) {
+      // Pick a prominent alive column on the opposite side of the tower (prefer col #5 lower-left ring-1)
+      const preferred = [5, 4, 1, 6, 0];
+      let target = null;
+      for (const idx of preferred) {
+        const c = columns[idx];
+        if (c && c.stackH > 0 && !c.hasPowerup) { target = c; break; }
+      }
+      if (!target) target = columns.find(c => c.stackH > 0 && !c.hasPowerup);
+      if (target) {
+        target.hasPowerup = true;
+        powerupColIdx = target.index;
+        powerup2Spawned = true;
+        const camPush = easeOutCubic(1 - remainingBubbles / totalBubbles);
+        const p = projectLayer(target, target.stackH - 1, t, camPush);
+        if (p) glowBursts.push({ start: t, x: p.sx, y: p.sy, r: 64, dur: 0.55, kind: 'cyan' });
+        ensurePlayableLetters();
+      }
+    }
+  }
+
+  function advanceWordIfComplete(side) {
+    const b = bowls[side];
+    if (!b.filled.every(Boolean)) return;
+    wordsCompleted++;
+    sfxWordComplete();
+    callouts.length = 0;
+    const wLabels = ['GREAT', 'SUPER', 'AMAZING', 'CLEAR'];
+    callouts.push({ start: t, text: wLabels[Math.min(3, wordsCompleted - 1)] });
+    if (wordsCompleted >= 4) {
+      triggerVictoryClear();
+      return;
+    }
+    const queue = side === 0 ? WORD_QUEUE_L : WORD_QUEUE_R;
+    const nextIdx = (b.wordIdx + 1) % queue.length;
+    scheduled.push({
+      at: t + 0.42,
+      fn: () => {
+        if (phase !== 'play') return;
+        b.wordIdx = nextIdx;
+        b.word = queue[nextIdx];
+        b.filled = Array(b.word.length).fill(false);
+        if (wordsCompleted >= 2) spawnSecondPowerupIfReady();
+        ensurePlayableLetters();
+      }
+    });
+  }
+
+  function peelColumn(col, isManual, sendToMatch = null) {
+    if (col.stackH <= 0) return false;
+    const topZ = col.stackH - 1;
+    const ch = col.stackLetters[topZ];
+    const camPush = easeOutCubic(1 - remainingBubbles / totalBubbles);
+    const p = projectLayer(col, topZ, t, camPush) || { sx: CX + col.wx, sy: CY + col.wy, sr: col.r };
+    col.stackH--;
+    col.peelAt = t;
+    remainingBubbles = Math.max(0, remainingBubbles - 1);
+    counterHitAt = t;
+    ripples.push({ at: t, wx: col.wx, wy: col.wy });
+    spawnShards(p.sx, p.sy, isManual ? 6 : 4);
+    glowBursts.push({ start: t, x: p.sx, y: p.sy, r: p.sr * 1.9, dur: 0.34, kind: 'cyan' });
+
+    if (sendToMatch) {
+      const { side, slot } = sendToMatch;
+      const { tx, ty } = bowlSlotPos(side, slot, bowls[side].word.length);
+      flights.push({ start: t, sx: p.sx, sy: p.sy, sr: p.sr, tx, ty, ch, side, slot });
+    }
+    if (remainingBubbles === 0 && phase === 'play') {
+      triggerVictoryClear();
+    }
+    return true;
+  }
+
+  function trigger4ChainPowerup(originCol) {
+    if (activeChainRunning || !originCol.hasPowerup || phase !== 'play') return;
+    activeChainRunning = true;
+    powerupCountUsed++;
+    originCol.hasPowerup = false;
+    lastActionAt = t;
+    const labels = ['BOOM', 'SUPER', 'ZAP', 'AMAZING'];
+    let totalPeeled = 0;
+
+    // Pick 4 distinct epicenters across the tower so the 4-chain visibly travels & sweeps the ENTIRE board!
+    const getPos = (col, camPush) => {
+      const p = projectLayer(col, Math.max(0, col.stackH - 1), t, camPush);
+      return p || { sx: CX + col.wx, sy: CY + col.wy };
+    };
+
+    for (let stage = 0; stage < 4; stage++) {
+      scheduled.push({
+        at: t + stage * 0.30,
+        fn: () => {
+          if (phase !== 'play') { activeChainRunning = false; return; }
+          sfxChainStage(stage);
+          shakeMag = Math.max(shakeMag, 7.0 - stage * 0.7);
+          callouts.length = 0;
+          callouts.push({ start: t, text: labels[stage] });
+          const camPush = easeOutCubic(1 - remainingBubbles / totalBubbles);
+          const alive = columns.filter(c => c.stackH > 0 && !c.hasPowerup);
+          if (!alive.length) { activeChainRunning = false; return; }
+
+          let epicX = CX, epicY = CY;
+          let targets = [];
+
+          if (stage === 0) {
+            // STAGE 0 (BOOM): Golden radial shockwave bomb at originCol + starburst ring!
+            const op = getPos(originCol, camPush);
+            epicX = op.sx; epicY = op.sy;
+            glowBursts.push({ start: t, x: epicX, y: epicY, r: 108, dur: 0.48, kind: 'gold' });
+            shockRings.push({ start: t, x: epicX, y: epicY, r0: 14, r1: 145, dur: 0.44, col: '#ffe27a', lw: 5.5 });
+            shockRings.push({ start: t, x: epicX, y: epicY, r0: 8, r1: 112, dur: 0.36, col: '#ffffff', lw: 2.5 });
+            targets = alive
+              .sort((a, b) => Math.hypot(a.wx - originCol.wx, a.wy - originCol.wy) - Math.hypot(b.wx - originCol.wx, b.wy - originCol.wy))
+              .slice(0, 4);
+            // Fire comet arc toward opposite side of board for Stage 1!
+            const opp = alive.reduce((best, c) => (Math.hypot(c.wx - originCol.wx, c.wy - originCol.wy) > Math.hypot(best.wx - originCol.wx, best.wy - originCol.wy) ? c : best), alive[0]);
+            const oppP = getPos(opp, camPush);
+            beamArcs.push({ start: t + 0.08, x0: epicX, y0: epicY, x1: oppP.sx, y1: oppP.sy, dur: 0.28, col: '#9af4ff' });
+          } else if (stage === 1) {
+            // STAGE 1 (SUPER): Full-board dual-axis ice-cyan Cross Laser Beams slicing across the whole tower!
+            const opp = alive.reduce((best, c) => (Math.hypot(c.wx - originCol.wx, c.wy - originCol.wy) > Math.hypot(best.wx - originCol.wx, best.wy - originCol.wy) ? c : best), alive[0]);
+            const op = getPos(opp, camPush);
+            epicX = op.sx; epicY = op.sy;
+            crossBeams.push({ start: t, x: epicX, y: epicY, dur: 0.42, col: '#7ef2ff' });
+            glowBursts.push({ start: t, x: epicX, y: epicY, r: 100, dur: 0.45, kind: 'cyan' });
+            shockRings.push({ start: t, x: epicX, y: epicY, r0: 12, r1: 125, dur: 0.38, col: '#a8f6ff', lw: 4.0 });
+            targets = alive
+              .sort((a, b) => Math.min(Math.abs(a.wx - opp.wx), Math.abs(a.wy - opp.wy)) - Math.min(Math.abs(b.wx - opp.wx), Math.abs(b.wy - opp.wy)))
+              .slice(0, 4);
+          } else if (stage === 2) {
+            // STAGE 2 (ZAP): Hopping magenta-cyan Chain Lightning jumping across 5 spread-out bubbles!
+            const stride = Math.max(1, Math.floor(alive.length / 5));
+            targets = [];
+            for (let k = 0; k < 5 && k * stride < alive.length; k++) targets.push(alive[k * stride]);
+            for (let k = 0; k < targets.length; k++) {
+              const p1 = getPos(targets[k], camPush);
+              glowBursts.push({ start: t + k * 0.03, x: p1.sx, y: p1.sy, r: 58, dur: 0.38, kind: 'pink' });
+              if (k > 0) {
+                const p0 = getPos(targets[k - 1], camPush);
+                beamArcs.push({ start: t + k * 0.025, x0: p0.sx, y0: p0.sy, x1: p1.sx, y1: p1.sy, dur: 0.38, col: '#ff8ef5' });
+              }
+            }
+            const midP = getPos(targets[Math.floor(targets.length / 2)], camPush);
+            epicX = midP.sx; epicY = midP.sy;
+          } else {
+            // STAGE 3 (AMAZING): Grand Prismatic Rainbow Nova from center radiating across the entire astrolabe!
+            const cp = project3D(0, 0, 12, t, camPush);
+            epicX = cp.sx; epicY = cp.sy;
+            glowBursts.push({ start: t, x: epicX, y: epicY, r: 145, dur: 0.58, kind: 'cyan' });
+            glowBursts.push({ start: t + 0.04, x: epicX, y: epicY, r: 120, dur: 0.50, kind: 'gold' });
+            shockRings.push({ start: t, x: epicX, y: epicY, r0: 18, r1: 195, dur: 0.50, col: '#9cf6ff', lw: 6.0 });
+            shockRings.push({ start: t + 0.05, x: epicX, y: epicY, r0: 12, r1: 165, dur: 0.44, col: '#ffe27a', lw: 3.5 });
+            targets = alive
+              .sort((a, b) => Math.hypot(b.wx, b.wy) - Math.hypot(a.wx, a.wy))
+              .slice(0, 4);
+            for (const tc of targets) {
+              const tp = getPos(tc, camPush);
+              beamArcs.push({ start: t, x0: epicX, y0: epicY, x1: tp.sx, y1: tp.sy, dur: 0.36, col: '#9ef5ff' });
+            }
+          }
+
+          let peeledWave = 0;
+          for (const tc of targets) {
+            if (remainingBubbles <= 12) break;
+            if (peelColumn(tc, false, null)) peeledWave++;
+          }
+          totalPeeled += peeledWave;
+
+          // Auto-help fill 1 needed letter on stages 1 & 3 from the active stage epicenter!
+          if ((stage === 1 || stage === 3) && phase === 'play') {
+            outer: for (let side = 0; side < 2; side++) {
+              const bw = bowls[side];
+              for (let sl = 0; sl < bw.word.length; sl++) {
+                if (!bw.filled[sl]) {
+                  const ch = bw.word[sl];
+                  const { tx, ty } = bowlSlotPos(side, sl, bw.word.length);
+                  flights.push({ start: t, sx: epicX, sy: epicY, sr: 22, tx, ty, ch, side, slot: sl });
+                  break outer;
+                }
+              }
+            }
+          }
+          if (stage === 3) {
+            activeChainRunning = false;
+            if (totalPeeled > 0) deltas.push({ start: t, count: totalPeeled });
+            ensurePlayableLetters();
+          }
+        }
+      });
+    }
+  }
+
+  function triggerVictoryClear() {
+    if (phase === 'victory' || phase === 'endcard') return;
+    phase = 'victory';
+    victoryAt = t;
+    sfxVictory();
+    shakeMag = 7;
+    // Rapidly clear all remaining bubbles to 0 so the pure 3D Glacial Star Core shines!
+    const camPush = 1.0;
+    let cleared = 0;
+    for (const c of columns) {
+      while (c.stackH > 0) {
+        const p = projectLayer(c, c.stackH - 1, t, camPush);
+        if (p) {
+          spawnShards(p.sx, p.sy, 3, '#c8f6ff');
+          glowBursts.push({ start: t, x: p.sx, y: p.sy, r: 42, dur: 0.45, kind: 'cyan' });
+        }
+        c.stackH--;
+        cleared++;
+      }
+    }
+    remainingBubbles = 0;
+    counterHitAt = t;
+    if (cleared > 0) deltas.push({ start: t, count: cleared });
+    glowBursts.push({ start: t, x: CX, y: CY, r: 165, dur: 0.78, kind: 'cyan' });
+    // Hold 0.95s to admire the pure 3D Glacial Star Core, then transition to Endcard!
+    scheduled.push({
+      at: t + 0.95,
+      fn: () => {
+        phase = 'endcard';
+        endcardAt = t;
+        cardPos = 0;
+        cardTarget = 0;
+        cardAutoTimer = 0;
+        if (window.__PLAYABLE_SDK__ && typeof window.__PLAYABLE_SDK__.onEnd === 'function') {
+          try { window.__PLAYABLE_SDK__.onEnd(); } catch (_) {}
+        }
+      }
+    });
+  }
+
+  // ---- Input Handling (Gameplay Taps + Persistent Download CTA + Endcard Swipe & CTA) ----
+  let hitTargets = []; // rebuilt every frame in front-to-back order for pixel-accurate 3D picking!
+  const PERSISTENT_BTN = { x: CX - 96, y: 734, w: 192, h: 44 };
+  const ENDCARD_BTN = { x: CX - 137, y: 658, w: 274, h: 60 };
+  const SOUND_BTN = { x: W - 54, y: 736, w: 40, h: 40 };
+
+  function clientToLogical(e) {
+    const rect = canvas.getBoundingClientRect();
+    const cx = (e.touches ? e.touches[0].clientX : e.clientX);
+    const cy = (e.touches ? e.touches[0].clientY : e.clientY);
+    return { x: (cx - rect.left) / viewScale, y: (cy - rect.top) / viewScale };
+  }
+
+  function inRect(pt, r) {
+    return pt.x >= r.x && pt.x <= r.x + r.w && pt.y >= r.y && pt.y <= r.y + r.h;
+  }
+
+  function onPointerDown(e) {
+    e.preventDefault();
+    const pt = clientToLogical(e);
+    if (inRect(pt, SOUND_BTN)) {
+      audioMuted = !audioMuted;
+      if (!audioMuted) {
+        ensureAudio();
+        if (bgmGainNode && audioCtx) bgmGainNode.gain.setTargetAtTime(0.18, audioCtx.currentTime, 0.08);
+      } else if (bgmGainNode && audioCtx) {
+        bgmGainNode.gain.setTargetAtTime(0.0001, audioCtx.currentTime, 0.05);
+      }
+      return;
+    }
+    ensureAudio();
+
+    if (phase === 'endcard') {
+      if (inRect(pt, ENDCARD_BTN)) { openStore(); return; }
+      // Start horizontal swipe for 3-card showcase carousel
+      dragStartX = pt.x;
+      dragMoved = false;
+      return;
+    }
+
+    // Persistent bottom Download button always jumps to store!
+    if (inRect(pt, PERSISTENT_BTN)) {
+      openStore();
+      return;
+    }
+
+    // Allow players to tap as soon as intro is nearly settled (>= 1.55s)
+    if (phase === 'intro' && t < 1.55) return;
+    if (phase === 'intro') phase = 'play';
+    if (phase !== 'play') return;
+
+    // Pick topmost hit bubble (front-to-back!)
+    for (let i = hitTargets.length - 1; i >= 0; i--) {
+      const ht = hitTargets[i];
+      if (Math.hypot(pt.x - ht.sx, pt.y - ht.sy) <= ht.sr * 1.08) {
+        const col = ht.col;
+        if (col.hasPowerup) {
+          trigger4ChainPowerup(col);
+          return;
+        }
+        const ch = col.stackLetters[col.stackH - 1];
+        const match = findNeededMatch(ch);
+        if (match) {
+          manualTaps++;
+          lastActionAt = t;
+          sfxTap(comboStep++);
+          peelColumn(col, true, match);
+          ensurePlayableLetters();
+        } else {
+          col.shakeAt = t;
+          sfxMismatch();
+        }
+        return;
+      }
+    }
+  }
+
+  function onPointerMove(e) {
+    if (phase !== 'endcard' || dragStartX === null) return;
+    const pt = clientToLogical(e);
+    const dx = pt.x - dragStartX;
+    if (Math.abs(dx) > 14) dragMoved = true;
+  }
+
+  function onPointerUp(e) {
+    if (phase !== 'endcard' || dragStartX === null) return;
+    const rect = canvas.getBoundingClientRect();
+    const cx = (e.changedTouches ? e.changedTouches[0].clientX : e.clientX);
+    const ptX = (cx - rect.left) / viewScale;
+    const dx = ptX - dragStartX;
+    dragStartX = null;
+    if (Math.abs(dx) > 28) {
+      cardTarget += dx < 0 ? 1 : -1;
+      cardAutoTimer = 0;
+    } else if (!dragMoved) {
+      // Tap left/right side card to switch, or center card to open store
+      if (ptX < 145) { cardTarget -= 1; cardAutoTimer = 0; }
+      else if (ptX > 305) { cardTarget += 1; cardAutoTimer = 0; }
+    }
+  }
+
+  canvas.addEventListener('pointerdown', onPointerDown, { passive: false });
+  window.addEventListener('pointermove', onPointerMove, { passive: true });
+  window.addEventListener('pointerup', onPointerUp, { passive: true });
+
+  // ---- Drawing Routines ----
+  function drawAstrolabeAndCore(now, remRatio, camPush) {
+    ctx.drawImage(SPRITES.bg, 0, 0, W, H);
+    const breath = 0.72 + 0.28 * Math.sin(now * 2.2);
+    const rotSlow = now * 0.14;
+    const rotRev = -now * 0.10;
+    const draw3DRing = (rad, nSeg, rot, strokeStyle, lineW, dash = false) => {
+      ctx.save();
+      ctx.strokeStyle = strokeStyle;
+      ctx.lineWidth = lineW;
+      ctx.beginPath();
+      for (let i = 0; i <= nSeg; i++) {
+        const a = (i / nSeg) * Math.PI * 2 + rot;
+        const p = project3D(Math.cos(a) * rad, Math.sin(a) * rad, -6, now, camPush);
+        if (i === 0) ctx.moveTo(p.sx, p.sy);
+        else if (!dash || i % 2 === 1) ctx.lineTo(p.sx, p.sy);
+        else ctx.moveTo(p.sx, p.sy);
+      }
+      ctx.stroke();
+      ctx.restore();
+    };
+    draw3DRing(186, 72, rotSlow, `rgba(175,236,255,${(0.45 * breath).toFixed(3)})`, 1.4);
+    draw3DRing(178, 72, rotRev, `rgba(145,220,255,${(0.24 * breath).toFixed(3)})`, 0.9, true);
+    draw3DRing(124, 48, rotSlow, `rgba(155,228,255,${(0.18 * breath).toFixed(3)})`, 0.8);
+
+    // Subtle inscribed geometric star lines
+    ctx.save();
+    ctx.strokeStyle = `rgba(165,232,255,${(0.16 * breath).toFixed(3)})`;
+    ctx.lineWidth = 0.85;
+    for (let k = 0; k < 2; k++) {
+      ctx.beginPath();
+      for (let v = 0; v <= 4; v++) {
+        const a = rotSlow + k * (Math.PI / 4) + v * (Math.PI / 2);
+        const p = project3D(Math.cos(a) * 180, Math.sin(a) * 180, -6, now, camPush);
+        if (v === 0) ctx.moveTo(p.sx, p.sy); else ctx.lineTo(p.sx, p.sy);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Pure background-free 3D Glacial Diamond Star Core revealed as tower erodes!
+    const reveal = clamp((0.68 - remRatio) / 0.68);
+    if (reveal > 0.01) {
+      const p0 = project3D(0, 0, -2, now, camPush);
+      const sz = (128 + 38 * Math.sin(now * 2.4) * 0.08 + 46 * reveal) * (0.45 + 0.55 * easeOutCubic(reveal));
+      ctx.save();
+      ctx.globalAlpha = easeOutCubic(reveal);
+      ctx.translate(p0.sx, p0.sy);
+      ctx.rotate(now * 0.28);
+      ctx.drawImage(SPRITES.glacialCore, -sz / 2, -sz / 2, sz, sz);
+      ctx.restore();
+    }
+  }
+
+  function drawBowlsAndCounter(now) {
+    // Enter cleanly at 1.35s as the grand intro waterfall finishes
+    if (now < 1.30) return;
+    const p = easeOutCubic((now - 1.30) / 0.42);
+    const yOff = -110 * (1 - p);
+
+    for (let side = 0; side < 2; side++) {
+      const bw = bowls[side];
+      const hb = now - bw.hitAt;
+      const syScale = (hb >= 0 && hb < 0.30) ? 1 - 0.07 * Math.exp(-8 * hb) * Math.sin(18 * hb) : 1;
+      const bx = TRAY_X[side], by = TRAY_Y + yOff;
+      ctx.save();
+      ctx.globalAlpha = p;
+      if (IMG.fishpot) {
+        const ph = TRAY_H * syScale;
+        ctx.drawImage(IMG.fishpot, bx, by + (TRAY_H - ph), TRAY_W, ph);
+      }
+      const word = bw.word;
+      for (let i = 0; i < word.length; i++) {
+        const { tx, ty } = bowlSlotPos(side, i, word.length);
+        const ch = word[i];
+        const im = bw.filled[i] ? IMG.letters[ch] : IMG.lettersDim[ch];
+        if (im) {
+          const lh = bw.filled[i] ? 30 : 25;
+          const lw = lh * (im.width / im.height);
+          ctx.drawImage(im, tx - lw / 2, ty + yOff - lh / 2, lw, lh);
+        }
+      }
+      ctx.restore();
+    }
+
+    // Clean zero-background 3D Bubble-Letter style Countdown Number (fixed font + GPU scale -> ZERO font-size stutter!)
+    const hitAge = now - counterHitAt;
+    const bump = 1 + (hitAge >= 0 && hitAge < 0.26 ? 0.13 * Math.exp(-10 * hitAge) * Math.sin(20 * hitAge) : 0);
+    ctx.save();
+    ctx.globalAlpha = p;
+    ctx.save();
+    ctx.translate(CX, 146);
+    ctx.scale(bump, bump);
+    ctx.font = '900 34px "Arial Rounded MT Bold", -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const numTxt = String(remainingBubbles);
+    ctx.lineWidth = 6.5;
+    ctx.strokeStyle = '#092754';
+    ctx.strokeText(numTxt, 0, 0);
+    const numGrd = ctx.createLinearGradient(0, -18, 0, 18);
+    numGrd.addColorStop(0, '#ffffff');
+    numGrd.addColorStop(0.45, '#8ee8ff');
+    numGrd.addColorStop(1, '#2694f0');
+    ctx.fillStyle = numGrd;
+    ctx.fillText(numTxt, 0, 0);
+    ctx.restore();
+
+    // Glossy bubble progress bar directly below number
+    const barW = 180, barH = 14, bx0 = CX - barW / 2, by0 = 176;
+    const roundRect = (x, y, w, h, r) => {
+      ctx.beginPath(); ctx.roundRect(x, y, w, h, r);
+    };
+    ctx.fillStyle = 'rgba(10,34,74,0.92)';
+    roundRect(bx0 - 2, by0 - 2, barW + 4, barH + 5, 9); ctx.fill();
+    ctx.fillStyle = 'rgba(14,52,98,0.9)';
+    roundRect(bx0, by0, barW, barH, 7); ctx.fill();
+    ctx.strokeStyle = 'rgba(118,214,255,0.75)'; ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    const frac = clamp(remainingBubbles / totalBubbles);
+    if (frac > 0.005) {
+      const fw = Math.max(barH - 4, (barW - 4) * frac);
+      ctx.fillStyle = '#2cc2ff';
+      roundRect(bx0 + 2, by0 + 2, fw, barH - 4, 5); ctx.fill();
+      ctx.fillStyle = 'rgba(195,248,255,0.75)';
+      roundRect(bx0 + 4, by0 + 3, Math.max(4, fw - 4), 4, 2); ctx.fill();
+    }
+
+    // Floating peel deltas (`-22`)
+    for (let i = deltas.length - 1; i >= 0; i--) {
+      const dl = deltas[i];
+      const age = now - dl.start;
+      if (age >= 1.0) { deltas.splice(i, 1); continue; }
+      const al = easeOutCubic(age / 0.14) * (1 - easeOutCubic((age - 0.55) / 0.45));
+      ctx.save();
+      ctx.globalAlpha = al;
+      ctx.font = '900 22px "Arial Rounded MT Bold", sans-serif';
+      ctx.lineWidth = 4.5; ctx.strokeStyle = '#092754';
+      const dy = 144 - age * 26;
+      ctx.strokeText('-' + dl.count, CX + 62, dy);
+      ctx.fillStyle = '#9cf2ff';
+      ctx.fillText('-' + dl.count, CX + 62, dy);
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  function drawPersistentDownloadBtn(now) {
+    if (phase === 'endcard' || now < 1.55) return;
+    const p = easeOutCubic((now - 1.55) / 0.40);
+    const pulse = 1 + 0.024 * Math.sin(now * 3.8);
+    const bw = PERSISTENT_BTN.w, bh = PERSISTENT_BTN.h;
+    ctx.save();
+    ctx.globalAlpha = p;
+    ctx.translate(CX, PERSISTENT_BTN.y + bh / 2);
+    ctx.scale(pulse, pulse);
+    const x = -bw / 2, y = -bh / 2;
+    ctx.fillStyle = 'rgba(6,36,54,0.78)';
+    ctx.beginPath(); ctx.roundRect(x, y + 4, bw, bh, bh / 2); ctx.fill();
+    ctx.fillStyle = '#00bca5';
+    ctx.beginPath(); ctx.roundRect(x, y, bw, bh, bh / 2); ctx.fill();
+    ctx.fillStyle = 'rgba(0,148,136,0.6)';
+    ctx.beginPath(); ctx.roundRect(x + 2, 0, bw - 4, bh / 2 - 2, bh / 2 - 2); ctx.fill();
+    ctx.fillStyle = 'rgba(145,255,242,0.38)';
+    ctx.beginPath(); ctx.roundRect(x + 5, y + 3, bw - 10, bh / 2 - 3, bh / 2 - 4); ctx.fill();
+    ctx.strokeStyle = 'rgba(185,252,255,0.92)'; ctx.lineWidth = 2.2;
+    ctx.beginPath(); ctx.roundRect(x, y, bw, bh, bh / 2); ctx.stroke();
+    ctx.font = '900 18px "Arial Rounded MT Bold", -apple-system, sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = 'rgba(6,58,62,0.75)'; ctx.fillText('Download', 0, 1.5);
+    ctx.fillStyle = '#ffffff'; ctx.fillText('Download', 0, 0);
+    ctx.restore();
+  }
+
+  function drawTutorialHand(now) {
+    if (phase !== 'play' || !IMG.hand) return;
+    // Show hand right after intro, OR gently point to the Crystal Power-Up after 3 taps / 1 word, OR if idle > 2.2s
+    const idle = now - lastActionAt;
+    const pwrCol = columns[powerupColIdx];
+    const shouldGuidePowerup = !activeChainRunning && pwrCol && pwrCol.hasPowerup && pwrCol.stackH > 0 && ((powerupCountUsed === 0 && (wordsCompleted >= 1 || manualTaps >= 3)) || (powerup2Spawned && powerupCountUsed === 1 && wordsCompleted >= 2));
+    const shouldShow = (manualTaps === 0) || shouldGuidePowerup || (idle > 2.2);
+    if (!shouldShow) return;
+
+    let targetCol = null;
+    if (shouldGuidePowerup) {
+      targetCol = pwrCol;
+    } else {
+      // Find a valid matching top bubble closest to center
+      const alive = columns.filter(c => c.stackH > 0 && !c.hasPowerup);
+      targetCol = alive.find(c => findNeededMatch(c.stackLetters[c.stackH - 1]) !== null) || alive[0];
+    }
+    if (!targetCol) return;
+
+    const camPush = easeOutCubic(1 - remainingBubbles / totalBubbles);
+    const p = projectLayer(targetCol, targetCol.stackH - 1, now, camPush);
+    if (!p) return;
+    const tap = Math.sin(now * 6.5) * 0.5 + 0.5;
+    const hw = 72 * (1 - 0.08 * tap);
+    const hh = hw * (IMG.hand.height / IMG.hand.width);
+    ctx.save();
+    ctx.drawImage(IMG.hand, p.sx - hw * 0.14, p.sy + 4 * tap, hw, hh);
+    ctx.restore();
+  }
+
+  function drawEndcard(now, dt) {
+    const p = easeOutCubic((now - endcardAt) / 0.50);
+    // Dark sapphire overlay
+    ctx.fillStyle = `rgba(8,16,38,${(0.76 * p).toFixed(3)})`;
+    ctx.fillRect(0, 0, W, H);
+
+    // 1. Official Bubble Word Drop Logo (no orbiting rings!)
+    if (IMG.logo) {
+      const lw = 332 * (0.88 + 0.12 * p);
+      const lh = lw * (IMG.logo.height / IMG.logo.width);
+      ctx.save();
+      ctx.globalAlpha = p;
+      ctx.drawImage(IMG.logo, (W - lw) / 2, 44 + 14 * (1 - p), lw, lh);
+      ctx.restore();
+    }
+
+    // 2. 3 Distinct Level Showcase Cards (auto-cycle + swipeable!)
+    cardAutoTimer += dt;
+    if (cardAutoTimer >= 2.2 && dragStartX === null) {
+      cardTarget += 1;
+      cardAutoTimer = 0;
+    }
+    cardPos += (cardTarget - cardPos) * Math.min(1, dt * 8.5);
+
+    const cards = [IMG.card0, IMG.card1, IMG.card2];
+    const items = [];
+    for (let i = 0; i < 3; i++) {
+      let rel = ((i - cardPos) % 3 + 3) % 3;
+      if (rel > 1.5) rel -= 3;
+      items.push({ i, rel, dist: Math.abs(rel) });
+    }
+    items.sort((a, b) => b.dist - a.dist); // side cards first, center spotlight last
+
+    for (const it of items) {
+      const im = cards[it.i];
+      if (!im) continue;
+      const dC = clamp(it.dist);
+      const cw = 168 * (1 - 0.27 * dC);
+      const ch = 298 * (1 - 0.27 * dC);
+      const cxC = 225 + it.rel * 115;
+      const cyC = 418 - 6 * dC;
+      const x0 = cxC - cw / 2, y0 = cyC - ch / 2;
+      const isCenter = dC < 0.35;
+      ctx.save();
+      ctx.globalAlpha = p * (1 - 0.14 * dC);
+      ctx.fillStyle = isCenter ? '#91f5ff' : '#ffffff';
+      ctx.beginPath(); ctx.roundRect(x0 - 4, y0 - 4, cw + 8, ch + 8, 11); ctx.fill();
+      ctx.beginPath(); ctx.roundRect(x0, y0, cw, ch, 8); ctx.clip();
+      ctx.drawImage(im, x0, y0, cw, ch);
+      ctx.restore();
+    }
+
+    // 3. Unified Glossy Icy-Teal Capsule DOWNLOAD Button (fixed font + GPU sub-pixel ctx.scale -> 100% silky breathing!)
+    const pulse = 1 + 0.032 * Math.sin(now * 3.6);
+    const bw = 274, bh = 60, rad = bh / 2;
+    ctx.save();
+    ctx.globalAlpha = p;
+    ctx.translate(CX, 688);
+    ctx.scale(pulse, pulse);
+    const bx0 = -bw / 2, by0 = -bh / 2;
+    ctx.fillStyle = 'rgba(6,36,54,0.85)';
+    ctx.beginPath(); ctx.roundRect(bx0, by0 + 5, bw, bh, rad); ctx.fill();
+    ctx.fillStyle = '#00bca5';
+    ctx.beginPath(); ctx.roundRect(bx0, by0, bw, bh, rad); ctx.fill();
+    ctx.fillStyle = 'rgba(0,148,136,0.62)';
+    ctx.beginPath(); ctx.roundRect(bx0 + 3, 0, bw - 6, bh / 2 - 3, rad - 3); ctx.fill();
+    ctx.fillStyle = 'rgba(145,255,242,0.40)';
+    ctx.beginPath(); ctx.roundRect(bx0 + 6, by0 + 4, bw - 12, bh / 2 - 4, rad - 4); ctx.fill();
+    ctx.strokeStyle = 'rgba(185,252,255,0.96)'; ctx.lineWidth = 2.8;
+    ctx.beginPath(); ctx.roundRect(bx0, by0, bw, bh, rad); ctx.stroke();
+
+    ctx.font = '900 26px "Arial Rounded MT Bold", -apple-system, sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = 'rgba(6,58,62,0.75)'; ctx.fillText('DOWNLOAD', 0, 2);
+    ctx.fillStyle = '#ffffff'; ctx.fillText('DOWNLOAD', 0, 0);
+    ctx.restore();
+  }
+
+  // ---- Main 60fps Game Loop ----
+  let lastTs = performance.now();
+  function tick(ts) {
+    const dt = Math.min(0.05, (ts - lastTs) / 1000);
+    lastTs = ts;
+    // Wait until all 26 letter & UI sprites finish loading (<40ms) before starting intro clock so frame 0 has ZERO missing letters!
+    if (loadedCount < totalToLoad) {
+      ctx.save();
+      ctx.scale(viewScale * dpr, viewScale * dpr);
+      ctx.drawImage(SPRITES.bg, 0, 0, W, H);
+      ctx.restore();
+      requestAnimationFrame(tick);
+      return;
+    }
+    t += dt;
+
+    if (phase === 'intro' && t >= INTRO_DUR) {
+      phase = 'play';
+      lastActionAt = t;
+      startBgmIfReady();
+    }
+
+    // Fire scheduled callbacks
+    for (let i = scheduled.length - 1; i >= 0; i--) {
+      if (t >= scheduled[i].at) {
+        const fn = scheduled[i].fn;
+        scheduled.splice(i, 1);
+        fn();
+      }
+    }
+
+    shakeMag *= Math.pow(0.04, dt);
+    const sxOff = shakeMag > 0.2 ? (Math.random() - 0.5) * shakeMag * 2 : 0;
+    const syOff = shakeMag > 0.2 ? (Math.random() - 0.5) * shakeMag * 2 : 0;
+
+    ctx.save();
+    ctx.scale(viewScale * dpr, viewScale * dpr);
+    ctx.translate(sxOff, syOff);
+
+    const remRatio = remainingBubbles / totalBubbles;
+    const camPush = easeOutCubic(1 - remRatio);
+
+    // 1. Ocean Backdrop + Breathing Ice-Crystal Astrolabe + Pure 3D Glacial Star Core
+    drawAstrolabeAndCore(t, remRatio, camPush);
+
+    // 2. 3D Crystal Bubble Tower + Intro Convergence Swarm
+    for (let i = ripples.length - 1; i >= 0; i--) {
+      if (t - ripples[i].at > 0.42) ripples.splice(i, 1);
+    }
+
+    const drawList = [];
+    for (const c of columns) {
+      if (c.stackH <= 0) continue;
+      let ox = 0, oy = 0;
+      for (const rp of ripples) {
+        const age = t - rp.at;
+        const dx = c.wx - rp.wx, dy = c.wy - rp.wy;
+        const d = Math.hypot(dx, dy);
+        if (d > 8 && d < 110) {
+          const amp = 4.5 * (1 - d / 110) * Math.exp(-7.5 * age) * Math.sin(18 * age);
+          ox += (dx / d) * amp; oy += (dy / d) * amp;
+        }
+      }
+      if (t - c.shakeAt < 0.28) {
+        ox += Math.sin((t - c.shakeAt) * 45) * 4.5 * (1 - (t - c.shakeAt) / 0.28);
+      }
+      const vis = [];
+      let maxLandedZ = -1;
+      for (let z = 0; z < c.stackH; z++) {
+        const p = projectLayer(c, z, t, camPush, ox, oy);
+        if (p) {
+          vis.push({ z, p });
+          if (!p.falling) maxLandedZ = z;
+        }
+      }
+      const isSkirt = c.ring >= 3 && remainingBubbles > 24;
+      for (const { z, p } of vis) {
+        const isTop = z === c.stackH - 1;
+        // Keep letter visible on the highest LANDED bubble AND every bubble currently falling in mid-air (never vanishes early!)
+        const showLetter = (z === maxLandedZ) || p.falling;
+        let sr = p.sr;
+        if (isTop && t - c.peelAt >= 0 && t - c.peelAt < 0.30) {
+          const pa = t - c.peelAt;
+          sr *= 1 + 0.14 * Math.exp(-9 * pa) * Math.sin(22 * pa);
+        }
+        drawList.push({
+          depth: -p.cz, sx: p.sx, sy: p.sy, sr, col: c, z, isTop,
+          showLetter, isSkirt, powerup: isTop && c.hasPowerup,
+        });
+      }
+    }
+
+    // Dense 180-bubble visual-only intro convergence swarm (0.00s..1.65s)
+    if (t < 1.65) {
+      for (const sw of introSwarm) {
+        const age = t - sw.start;
+        if (age < 0 || age >= sw.dur) continue;
+        const u = age / sw.dur, inv = 1 - u;
+        const wz = sw.tz + sw.h * Math.pow(inv, 2.3);
+        const swirl = 0.42 * Math.pow(inv, 1.8);
+        const taper = 0.88 + 0.12 * (1 - Math.pow(inv, 1.6));
+        const cs = Math.cos(swirl), sn = Math.sin(swirl);
+        const rx = (sw.wx * cs - sw.wy * sn) * taper;
+        const ry = (sw.wx * sn + sw.wy * cs) * taper;
+        const enter = u < 0.14 ? smootherstep(u / 0.14) : 1;
+        const tuck = u < 0.72 ? 1 : smootherstep(1 - (u - 0.72) / 0.28);
+        const scS = (0.18 + 0.72 * (1 - Math.pow(inv, 1.9))) * enter * (0.25 + 0.75 * tuck);
+        const p = project3D(rx, ry, wz, t, camPush);
+        const sr = sw.rb * p.persp * scS;
+        if (sr >= 2.5) {
+          drawList.push({
+            depth: -p.cz, sx: p.sx, sy: p.sy, sr, col: null, z: 0, isTop: false,
+            showLetter: true, isSkirt: sw.dim, swarmCh: sw.ch, powerup: false,
+          });
+        }
+      }
+    }
+
+    drawList.sort((a, b) => a.depth - b.depth);
+    const { tilt } = getCamera(t);
+    const squash = 0.58 + 0.42 * Math.cos(tilt);
+    hitTargets = [];
+
+    for (const d of drawList) {
+      const sp = d.isSkirt ? SPRITES.discSkirt : (d.showLetter ? SPRITES.discTop : SPRITES.discBuried);
+      const dw = d.sr * 2.5;
+      const dh = dw * (sp.height / sp.width) * squash;
+      ctx.drawImage(sp, d.sx - dw / 2, d.sy - (dh * 0.42), dw, dh);
+
+      if (d.powerup) {
+        const ps = d.sr * (2.35 + 0.16 * Math.sin(t * 7));
+        ctx.save();
+        ctx.translate(d.sx, d.sy);
+        ctx.rotate(t * 1.4);
+        ctx.drawImage(SPRITES.crystalPowerup, -ps / 2, -ps / 2 * squash, ps, ps * squash);
+        ctx.restore();
+      } else if (d.showLetter && d.sr >= 2.5) {
+        const ch = d.col ? d.col.stackLetters[d.z] : d.swarmCh;
+        const lim = IMG.letters[ch];
+        if (lim) {
+          const lh = d.sr * 1.18 * squash;
+          const lw = d.sr * 1.18 * (lim.width / lim.height);
+          ctx.save();
+          if (d.isSkirt) ctx.globalAlpha = 0.80;
+          ctx.drawImage(lim, d.sx - lw / 2, d.sy - lh / 2, lw, lh);
+          ctx.restore();
+        }
+      }
+      if (d.col && d.isTop) {
+        hitTargets.push({ sx: d.sx, sy: d.sy, sr: d.sr, col: d.col });
+      }
+    }
+
+    // 3. Starlight Feathered FX (Glow Bursts + Shockwave Rings + Cross Beams + Lightning Arcs + Shards)
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = glowBursts.length - 1; i >= 0; i--) {
+      const gb = glowBursts[i];
+      const age = t - gb.start;
+      if (age < 0) continue;
+      if (age >= gb.dur) { glowBursts.splice(i, 1); continue; }
+      const u = age / gb.dur;
+      const sz = gb.r * (0.45 + 1.45 * easeOutCubic(u));
+      ctx.globalAlpha = (1 - u) * 0.9;
+      const sp = gb.kind === 'gold' ? SPRITES.glowGold : (gb.kind === 'pink' ? SPRITES.glowPink : SPRITES.glowCyan);
+      ctx.drawImage(sp, gb.x - sz, gb.y - sz, sz * 2, sz * 2);
+    }
+    for (let i = shockRings.length - 1; i >= 0; i--) {
+      const sr = shockRings[i];
+      const age = t - sr.start;
+      if (age < 0) continue;
+      if (age >= sr.dur) { shockRings.splice(i, 1); continue; }
+      const u = easeOutCubic(age / sr.dur);
+      const rad = sr.r0 + (sr.r1 - sr.r0) * u;
+      ctx.globalAlpha = (1 - u) * 0.92;
+      ctx.strokeStyle = sr.col;
+      ctx.lineWidth = Math.max(1, sr.lw * (1 - u * 0.7));
+      ctx.beginPath(); ctx.arc(sr.x, sr.y, rad, 0, Math.PI * 2); ctx.stroke();
+    }
+    for (let i = crossBeams.length - 1; i >= 0; i--) {
+      const cb = crossBeams[i];
+      const age = t - cb.start;
+      if (age < 0) continue;
+      if (age >= cb.dur) { crossBeams.splice(i, 1); continue; }
+      const u = age / cb.dur;
+      const al = Math.sin(Math.PI * clamp(u));
+      const bw = 22 * (1 - u * 0.6);
+      // Horizontal & vertical feathered laser beams across full board
+      const drawBeam = (x0, y0, x1, y1) => {
+        ctx.globalAlpha = al * 0.52;
+        ctx.strokeStyle = cb.col; ctx.lineWidth = bw; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+        ctx.globalAlpha = al * 0.95;
+        ctx.strokeStyle = '#ffffff'; ctx.lineWidth = bw * 0.28;
+        ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+      };
+      drawBeam(24, cb.y, W - 24, cb.y);
+      drawBeam(cb.x, 195, cb.x, 710);
+    }
+    for (let i = beamArcs.length - 1; i >= 0; i--) {
+      const ba = beamArcs[i];
+      const age = t - ba.start;
+      if (age < 0) continue;
+      if (age >= ba.dur) { beamArcs.splice(i, 1); continue; }
+      const u = age / ba.dur;
+      ctx.globalAlpha = 1 - u;
+      ctx.strokeStyle = ba.col; ctx.lineWidth = 5.5 * (1 - u) + 1.2; ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(ba.x0, ba.y0);
+      const mx = (ba.x0 + ba.x1) / 2 + (Math.sin(i * 7 + t * 25) * 18);
+      const my = (ba.y0 + ba.y1) / 2 + (Math.cos(i * 5 + t * 25) * 18);
+      ctx.quadraticCurveTo(mx, my, ba.x1, ba.y1);
+      ctx.stroke();
+      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2.0 * (1 - u) + 0.5;
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    for (let i = shards.length - 1; i >= 0; i--) {
+      const sh = shards[i];
+      const age = t - sh.start;
+      if (age >= 0.52) { shards.splice(i, 1); continue; }
+      const u = age / 0.52;
+      const px = sh.sx + sh.vx * age;
+      const py = sh.sy + sh.vy * age + 150 * age * age;
+      const r = sh.sz * (1 - 0.6 * u);
+      ctx.save();
+      ctx.globalAlpha = 1 - u;
+      ctx.fillStyle = sh.col;
+      ctx.beginPath();
+      ctx.moveTo(px, py - r); ctx.lineTo(px + r * 0.55, py);
+      ctx.lineTo(px, py + r); ctx.lineTo(px - r * 0.55, py);
+      ctx.closePath(); ctx.fill();
+      ctx.restore();
+    }
+
+    // 4. Silky 2-Phase Flying Letters (Tactile Lift Pop -> Luminous Ice-Ribbon Bezier Arc -> Arrival Splash!)
+    const LIFT_DUR = 0.095, ARC_DUR = 0.325, TOTAL_FLIGHT = LIFT_DUR + ARC_DUR;
+    for (let i = flights.length - 1; i >= 0; i--) {
+      const fl = flights[i];
+      const age = t - fl.start;
+      if (age >= TOTAL_FLIGHT) {
+        const bw = bowls[fl.side];
+        if (fl.slot < bw.filled.length && !bw.filled[fl.slot]) {
+          bw.filled[fl.slot] = true;
+          bw.hitAt = t;
+          sfxBowlLand(fl.slot);
+          // Crisp arrival sparkle burst + water droplets right in the fishpot slot!
+          glowBursts.push({ start: t, x: fl.tx, y: fl.ty, r: 34, dur: 0.28, kind: 'cyan' });
+          spawnShards(fl.tx, fl.ty, 5, '#e0fbff');
+          advanceWordIfComplete(fl.side);
+        }
+        flights.splice(i, 1);
+        continue;
+      }
+      const lim = IMG.letters[fl.ch];
+      const syLift = fl.sy - 18;
+      const bend = fl.tx > fl.sx ? -42 : 42;
+      const evalArc = (q) => ({
+        x: fl.sx + (fl.tx - fl.sx) * q + bend * Math.sin(Math.PI * q),
+        y: syLift + (fl.ty - syLift) * q,
+      });
+
+      if (age < LIFT_DUR) {
+        // Phase 1: Crisp elastic lift-pop with luminous ice halo
+        const u = easeOutCubic(age / LIFT_DUR);
+        const fx = fl.sx, fy = fl.sy - 18 * u;
+        const sc = 1 + 0.32 * u;
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalAlpha = 0.65 * (1 - u * 0.4);
+        ctx.drawImage(SPRITES.glowCyan, fx - 26 * sc, fy - 26 * sc, 52 * sc, 52 * sc);
+        ctx.restore();
+        if (lim) {
+          const lh = fl.sr * 1.18 * sc, lw = lh * (lim.width / lim.height);
+          ctx.drawImage(lim, fx - lw / 2, fy - lh / 2, lw, lh);
+        }
+      } else {
+        // Phase 2: Smooth Smootherstep Bezier arc + tapered glowing ice-cyan comet ribbon!
+        const q = smootherstep((age - LIFT_DUR) / ARC_DUR);
+        const cur = evalArc(q);
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.lineCap = 'round';
+        for (let seg = 0; seg < 7; seg++) {
+          const q0 = Math.max(0, q - seg * 0.032);
+          const q1 = Math.max(0, q - (seg + 1) * 0.032);
+          const p0 = evalArc(q0), p1 = evalArc(q1);
+          ctx.globalAlpha = (1 - seg / 7) * 0.72;
+          ctx.strokeStyle = seg < 2 ? '#e6fdff' : '#6be3ff';
+          ctx.lineWidth = Math.max(1.2, 6.2 - seg * 0.8);
+          ctx.beginPath(); ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y); ctx.stroke();
+        }
+        ctx.restore();
+        if (lim) {
+          // Gentle mid-flight swell -> settles seamlessly to exact bowl letter size (30px)
+          const baseH = fl.sr * 1.18 * 1.32;
+          const lh = baseH + (30 - baseH) * q;
+          const lw = lh * (lim.width / lim.height);
+          ctx.drawImage(lim, cur.x - lw / 2, cur.y - lh / 2, lw, lh);
+        }
+      }
+    }
+
+    // 5. 3D Per-Letter Callouts (BOOM / SUPER / ZAP / AMAZING / GREAT / CLEAR)
+    for (let i = callouts.length - 1; i >= 0; i--) {
+      const co = callouts[i];
+      const age = t - co.start;
+      if (age >= 0.85) { callouts.splice(i, 1); continue; }
+      const al = age < 0.58 ? 1 : clamp(1 - (age - 0.58) / 0.27);
+      const stepC = 34, startX = CX - ((co.text.length - 1) * stepC) / 2;
+      const yc = 248 - 14 * easeOutCubic(age / 0.85);
+      ctx.save();
+      ctx.globalAlpha = al;
+      for (let k = 0; k < co.text.length; k++) {
+        const la = age - k * 0.025;
+        if (la < 0) continue;
+        const scL = la < 0.13 ? (2.0 - 1.0 * easeOutCubic(la / 0.13)) : 1;
+        const lim = IMG.letters[co.text[k]];
+        if (lim) {
+          const lh = 40 * scL, lw = lh * (lim.width / lim.height);
+          ctx.drawImage(lim, startX + k * stepC - lw / 2, yc - lh / 2, lw, lh);
+        }
+      }
+      ctx.restore();
+    }
+
+    // 6. Bowls + Counter + Persistent Download Button + Hand Guide
+    drawBowlsAndCounter(t);
+    drawPersistentDownloadBtn(t);
+    drawTutorialHand(t);
+
+    // 7. Endcard Overlay
+    if (phase === 'endcard') {
+      drawEndcard(t, dt);
+    }
+
+    // 8. Frosted Ice-Crystal Vector Sound Button (bottom-right, aligned cleanly with Download CTA)
+    const scx = SOUND_BTN.x + SOUND_BTN.w / 2;
+    const scy = SOUND_BTN.y + SOUND_BTN.h / 2;
+    ctx.save();
+    // Soft deep-sapphire glass disc + ice-cyan hairline rim + subtle top crescent gloss
+    ctx.fillStyle = 'rgba(7,28,58,0.72)';
+    ctx.beginPath(); ctx.arc(scx, scy, 17, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(165,236,255,0.14)';
+    ctx.beginPath(); ctx.ellipse(scx, scy - 7, 10, 4.5, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = audioMuted ? 'rgba(145,195,225,0.38)' : 'rgba(175,240,255,0.72)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.arc(scx, scy, 17, 0, Math.PI * 2); ctx.stroke();
+
+    // Minimalist crisp ice-white vector speaker icon
+    ctx.fillStyle = audioMuted ? 'rgba(190,220,240,0.52)' : '#e6faff';
+    ctx.strokeStyle = audioMuted ? 'rgba(190,220,240,0.52)' : '#9ceeff';
+    ctx.lineWidth = 1.7;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(scx - 8, scy - 3.2);
+    ctx.lineTo(scx - 4.2, scy - 3.2);
+    ctx.lineTo(scx + 0.6, scy - 7.2);
+    ctx.lineTo(scx + 0.6, scy + 7.2);
+    ctx.lineTo(scx - 4.2, scy + 3.2);
+    ctx.lineTo(scx - 8, scy + 3.2);
+    ctx.closePath();
+    ctx.fill();
+    if (!audioMuted) {
+      ctx.beginPath(); ctx.arc(scx + 1.5, scy, 4.6, -0.78, 0.78); ctx.stroke();
+      ctx.beginPath(); ctx.arc(scx + 1.5, scy, 8.2, -0.82, 0.82); ctx.stroke();
+    } else {
+      ctx.strokeStyle = '#7cd8f5';
+      ctx.lineWidth = 1.9;
+      ctx.beginPath();
+      ctx.moveTo(scx + 3.2, scy - 4.2); ctx.lineTo(scx + 9.2, scy + 4.2);
+      ctx.moveTo(scx + 9.2, scy - 4.2); ctx.lineTo(scx + 3.2, scy + 4.2);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    ctx.restore();
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>
