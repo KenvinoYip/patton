@@ -333,8 +333,9 @@ window.__AUDIO_BANK__ = {"intro": "AAAAHGZ0eXBNNEEgAAAAAE00QSBtcDQyaXNvbQAABAZtb
   }
   initAudioEngine();
 
-  function playSample(key, gainVal = 0.7, rate = 1.0, offset = 0) {
-    if (audioMuted || !audioCtx || audioCtx.state !== 'running' || !SFX_BUF[key]) return null;
+  function playSample(key, gainVal = 0.7, rate = 1.0, offset = 0, forceInGesture = false) {
+    if (audioMuted || !audioCtx || !SFX_BUF[key]) return null;
+    if (!forceInGesture && audioCtx.state !== 'running') return null;
     try {
       const src = audioCtx.createBufferSource();
       src.buffer = SFX_BUF[key];
@@ -411,8 +412,9 @@ window.__AUDIO_BANK__ = {"intro": "AAAAHGZ0eXBNNEEgAAAAAE00QSBtcDQyaXNvbQAABAZtb
     }
   }
 
-  function playTone(freq, dur, gainVal, type = 'sine', slideTo = null, delay = 0) {
-    if (audioMuted || !audioCtx || audioCtx.state !== 'running') return;
+  function playTone(freq, dur, gainVal, type = 'sine', slideTo = null, delay = 0, forceInGesture = false) {
+    if (audioMuted || !audioCtx) return;
+    if (!forceInGesture && audioCtx.state !== 'running') return;
     const now = audioCtx.currentTime + delay;
     const osc = audioCtx.createOscillator();
     const g = audioCtx.createGain();
@@ -427,26 +429,20 @@ window.__AUDIO_BANK__ = {"intro": "AAAAHGZ0eXBNNEEgAAAAAE00QSBtcDQyaXNvbQAABAZtb
   }
 
   const PENTATONIC = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66];
-  function _emitTap(combo) {
-    // 1. Real physical ASMR bubble-pop sample, pitch-shifting upward with combo!
-    const rate = 0.94 + 0.075 * (combo % 7);
-    playSample('tap', 0.82, rate);
-    // 2. Crisp glassy marimba pentatonic harmonic pluck
-    const f = PENTATONIC[combo % PENTATONIC.length];
-    playTone(f, 0.13, 0.14, 'triangle', f * 1.03);
-    playTone(f * 2.0, 0.065, 0.055, 'sine', f * 2.12);
-    // 3. Elastic water-bubble upward bloop-chirp
-    playTone(f * 0.72, 0.038, 0.12, 'sine', f * 1.32);
-  }
   function sfxTap(combo) {
     if (audioMuted) return;
     initAudioEngine();
     if (!audioCtx) return;
+    // Resume & schedule synchronously inside the user-gesture call stack so tap #1 ALWAYS plays instantaneously!
     if (audioCtx.state === 'suspended') {
-      audioCtx.resume().then(() => _emitTap(combo)).catch(() => {});
-    } else {
-      _emitTap(combo);
+      try { audioCtx.resume(); } catch (_) {}
     }
+    const rate = 0.94 + 0.075 * (combo % 7);
+    playSample('tap', 0.82, rate, 0, true);
+    const f = PENTATONIC[combo % PENTATONIC.length];
+    playTone(f, 0.13, 0.14, 'triangle', f * 1.03, 0, true);
+    playTone(f * 2.0, 0.065, 0.055, 'sine', f * 2.12, 0, true);
+    playTone(f * 0.72, 0.038, 0.12, 'sine', f * 1.32, 0, true);
   }
   function sfxBowlLand(slot) {
     // Delicate water-drop "plip!" when the letter splashes into the fishpot bowl (POP -> plip double-beat!)
