@@ -254,6 +254,7 @@
   // ---- Real Sample + WebAudio ASMR Crystal Sound Engine (zero-CORS, file:// & http:// ready!) ----
   let audioCtx = null;
   let audioMuted = false;
+  let audioUnlocked = false;
   let introSfxStarted = false;
   let bgmStarted = false;
   let bgmGainNode = null;
@@ -273,12 +274,17 @@
       if (!AC) return;
       audioCtx = new AC();
       const rawBank = window.__AUDIO_BANK__ || {};
-      for (const key of Object.keys(rawBank)) {
+      // Decode tiny SFX first (tap 5KB < 5ms), then intro & full 50s BGM!
+      for (const key of ['tap', 'boom', 'intro', 'bgm']) {
+        if (!rawBank[key]) continue;
         try {
           audioCtx.decodeAudioData(b64ToArrayBuffer(rawBank[key]), (buf) => {
             SFX_BUF[key] = buf;
-            if (key === 'intro' && !introSfxStarted && !audioMuted && audioCtx.state === 'running' && t < 1.80) {
+            if (key === 'intro' && !introSfxStarted && !audioMuted && (audioUnlocked || audioCtx.state === 'running') && t < 1.75) {
               playIntroWaterfall(t);
+            }
+            if (key === 'bgm' && !bgmStarted && !audioMuted && (audioUnlocked || (audioCtx.state === 'running' && t >= 1.55))) {
+              startBgmIfReady(true);
             }
           }, () => {});
         } catch (_) {}
@@ -303,7 +309,7 @@
   }
 
   function playIntroWaterfall(offset = 0, duration = null) {
-    if (introSfxStarted || audioMuted || !SFX_BUF.intro || !audioCtx || audioCtx.state !== 'running') return;
+    if (introSfxStarted || audioMuted || !SFX_BUF.intro || !audioCtx) return;
     if (offset >= SFX_BUF.intro.duration - 0.08) return;
     introSfxStarted = true;
     try {
@@ -321,8 +327,9 @@
     } catch (_) {}
   }
 
-  function startBgmIfReady() {
-    if (bgmStarted || audioMuted || !SFX_BUF.bgm || !audioCtx || audioCtx.state !== 'running') return;
+  function startBgmIfReady(forceInGesture = false) {
+    if (bgmStarted || audioMuted || !SFX_BUF.bgm || !audioCtx) return;
+    if (!forceInGesture && audioCtx.state !== 'running') return;
     bgmStarted = true;
     try {
       const src = audioCtx.createBufferSource();
@@ -331,25 +338,25 @@
       bgmGainNode = audioCtx.createGain();
       const now = audioCtx.currentTime;
       bgmGainNode.gain.setValueAtTime(0.0001, now);
-      bgmGainNode.gain.linearRampToValueAtTime(0.18, now + 0.85);
+      bgmGainNode.gain.linearRampToValueAtTime(0.20, now + 0.22);
       src.connect(bgmGainNode); bgmGainNode.connect(audioCtx.destination);
       src.start(0);
-    } catch (_) {}
+    } catch (_) { bgmStarted = false; }
   }
 
   function unlockAndPlayPending() {
-    if (!audioCtx || audioCtx.state !== 'running' || audioMuted) return;
+    if (!audioCtx || audioMuted) return;
     if (!introSfxStarted && t < 1.70) {
       playIntroWaterfall(t);
     }
-    if (t >= 1.55) startBgmIfReady();
+    startBgmIfReady(true);
   }
 
   function setMutedState(m) {
     audioMuted = !!m;
     if (!audioMuted) {
       ensureAudio();
-      if (bgmGainNode && audioCtx) bgmGainNode.gain.setTargetAtTime(0.18, audioCtx.currentTime, 0.08);
+      if (bgmGainNode && audioCtx) bgmGainNode.gain.setTargetAtTime(0.20, audioCtx.currentTime, 0.08);
     } else if (bgmGainNode && audioCtx) {
       bgmGainNode.gain.setTargetAtTime(0.0001, audioCtx.currentTime, 0.05);
     }
@@ -357,13 +364,14 @@
   window.__PLAYABLE_SET_MUTED__ = setMutedState;
 
   function ensureAudio() {
+    audioUnlocked = true;
     initAudioEngine();
     if (!audioCtx) return;
     if (audioCtx.state === 'suspended') {
-      audioCtx.resume().then(unlockAndPlayPending).catch(() => {});
-    } else {
-      unlockAndPlayPending();
+      try { audioCtx.resume(); } catch (_) {}
     }
+    // Start synchronously inside user gesture so BGM + SFX kick in on tap #1 with 0 delay!
+    unlockAndPlayPending();
   }
 
   function playTone(freq, dur, gainVal, type = 'sine', slideTo = null, delay = 0, forceInGesture = false) {
