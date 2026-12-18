@@ -251,13 +251,13 @@
   buildStaticSprites();
   buildBubbleSprites();
 
-  // ---- Real Sample + WebAudio ASMR Crystal Sound Engine (zero-CORS, file:// & http:// ready!) ----
+  // ---- Real Sample (WebAudio for instant 5KB SFX) + Streaming HTMLAudioElement (0ms instant BGM!) ----
   let audioCtx = null;
   let audioMuted = false;
   let audioUnlocked = false;
   let introSfxStarted = false;
   let bgmStarted = false;
-  let bgmGainNode = null;
+  let bgmEl = null;
   const SFX_BUF = {};
 
   function b64ToArrayBuffer(b64) {
@@ -269,22 +269,29 @@
   }
 
   function initAudioEngine() {
+    const rawBank = window.__AUDIO_BANK__ || {};
+    // 1. Preload streaming HTML5 <audio> for 50s BGM -> plays in <15ms on tap #1 without waiting for 50s PCM decode!
+    if (!bgmEl && rawBank.bgm) {
+      try {
+        bgmEl = new Audio('data:audio/mp4;base64,' + rawBank.bgm);
+        bgmEl.loop = true;
+        bgmEl.preload = 'auto';
+        bgmEl.volume = 0.30;
+        bgmEl.load();
+      } catch (_) {}
+    }
+    // 2. WebAudio for tiny SFX only (tap 5KB, boom 7KB, intro 15KB -> decodes in <10ms!)
     if (!audioCtx) {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return;
       audioCtx = new AC();
-      const rawBank = window.__AUDIO_BANK__ || {};
-      // Decode tiny SFX first (tap 5KB < 5ms), then intro & full 50s BGM!
-      for (const key of ['tap', 'boom', 'intro', 'bgm']) {
+      for (const key of ['tap', 'boom', 'intro']) {
         if (!rawBank[key]) continue;
         try {
           audioCtx.decodeAudioData(b64ToArrayBuffer(rawBank[key]), (buf) => {
             SFX_BUF[key] = buf;
-            if (key === 'intro' && !introSfxStarted && !audioMuted && (audioUnlocked || audioCtx.state === 'running') && t < 1.75) {
+            if (key === 'intro' && !introSfxStarted && !audioMuted && (audioUnlocked || audioCtx.state === 'running') && t < 1.40) {
               playIntroWaterfall(t);
-            }
-            if (key === 'bgm' && !bgmStarted && !audioMuted && (audioUnlocked || (audioCtx.state === 'running' && t >= 1.55))) {
-              startBgmIfReady(true);
             }
           }, () => {});
         } catch (_) {}
@@ -327,39 +334,36 @@
     } catch (_) {}
   }
 
-  function startBgmIfReady(forceInGesture = false) {
-    if (bgmStarted || audioMuted || !SFX_BUF.bgm || !audioCtx) return;
-    if (!forceInGesture && audioCtx.state !== 'running') return;
-    bgmStarted = true;
+  function startBgmIfReady() {
+    if (bgmStarted || audioMuted || !bgmEl) return;
     try {
-      const src = audioCtx.createBufferSource();
-      src.buffer = SFX_BUF.bgm;
-      src.loop = true;
-      bgmGainNode = audioCtx.createGain();
-      const now = audioCtx.currentTime;
-      bgmGainNode.gain.setValueAtTime(0.0001, now);
-      bgmGainNode.gain.linearRampToValueAtTime(0.20, now + 0.22);
-      src.connect(bgmGainNode); bgmGainNode.connect(audioCtx.destination);
-      src.start(0);
+      bgmEl.muted = false;
+      bgmEl.volume = 0.30;
+      const p = bgmEl.play();
+      bgmStarted = true;
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => { bgmStarted = false; });
+      }
     } catch (_) { bgmStarted = false; }
   }
 
   function unlockAndPlayPending() {
-    if (!audioCtx || audioMuted) return;
-    if (!introSfxStarted && t < 1.70) {
+    if (audioMuted) return;
+    if (audioCtx && !introSfxStarted && t < 1.35) {
       playIntroWaterfall(t);
     }
-    startBgmIfReady(true);
+    startBgmIfReady();
   }
 
   function setMutedState(m) {
     audioMuted = !!m;
-    if (!audioMuted) {
-      ensureAudio();
-      if (bgmGainNode && audioCtx) bgmGainNode.gain.setTargetAtTime(0.20, audioCtx.currentTime, 0.08);
-    } else if (bgmGainNode && audioCtx) {
-      bgmGainNode.gain.setTargetAtTime(0.0001, audioCtx.currentTime, 0.05);
+    if (bgmEl) {
+      bgmEl.muted = audioMuted;
+      if (!audioMuted && bgmStarted && bgmEl.paused) {
+        try { bgmEl.play().catch(() => {}); } catch (_) {}
+      }
     }
+    if (!audioMuted) ensureAudio();
   }
   window.__PLAYABLE_SET_MUTED__ = setMutedState;
 
@@ -573,7 +577,7 @@
   buildTower();
 
   // ---- 3D Camera & Projection ----
-  const INTRO_DUR = 1.80;
+  const INTRO_DUR = 1.45;
   function getCamera(now) {
     const uTilt = smootherstep((now - 0.12) / (INTRO_DUR - 0.12));
     const uSpin = 1 - Math.pow(1 - clamp(now / INTRO_DUR), 2.5);
@@ -933,13 +937,7 @@
     if (e.pointerType === 'touch') e.preventDefault();
     const pt = clientToLogical(e);
     if (inRect(pt, SOUND_BTN)) {
-      audioMuted = !audioMuted;
-      if (!audioMuted) {
-        ensureAudio();
-        if (bgmGainNode && audioCtx) bgmGainNode.gain.setTargetAtTime(0.18, audioCtx.currentTime, 0.08);
-      } else if (bgmGainNode && audioCtx) {
-        bgmGainNode.gain.setTargetAtTime(0.0001, audioCtx.currentTime, 0.05);
-      }
+      setMutedState(!audioMuted);
       return;
     }
     ensureAudio();
@@ -958,8 +956,8 @@
       return;
     }
 
-    // Allow players to tap as soon as intro is nearly settled (>= 1.55s)
-    if (phase === 'intro' && t < 1.55) return;
+    // Allow players to tap as soon as intro is nearly settled (>= 1.15s)
+    if (phase === 'intro' && t < 1.15) return;
     if (phase === 'intro') phase = 'play';
     if (phase !== 'play') return;
 
@@ -1072,9 +1070,9 @@
   }
 
   function drawBowlsAndCounter(now) {
-    // Enter cleanly at 1.35s as the grand intro waterfall finishes
-    if (now < 1.30) return;
-    const p = easeOutCubic((now - 1.30) / 0.42);
+    // Enter cleanly at 1.05s as the grand intro waterfall finishes
+    if (now < 1.05) return;
+    const p = easeOutCubic((now - 1.05) / 0.38);
     const yOff = -110 * (1 - p);
 
     for (let side = 0; side < 2; side++) {
@@ -1166,8 +1164,8 @@
   }
 
   function drawPersistentDownloadBtn(now) {
-    if (phase === 'endcard' || now < 1.55) return;
-    const p = easeOutCubic((now - 1.55) / 0.40);
+    if (phase === 'endcard' || now < 1.25) return;
+    const p = easeOutCubic((now - 1.25) / 0.35);
     const pulse = 1 + 0.024 * Math.sin(now * 3.8);
     const bw = PERSISTENT_BTN.w, bh = PERSISTENT_BTN.h;
     ctx.save();
