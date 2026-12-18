@@ -368,11 +368,25 @@
     initAudioEngine();
     if (!audioCtx) return;
     if (audioCtx.state === 'suspended') {
+      try {
+        // WebKit/iOS Safari official unlock trick: play a 1-sample silent buffer synchronously + resume()
+        const sb = audioCtx.createBuffer(1, 1, 22050);
+        const ss = audioCtx.createBufferSource();
+        ss.buffer = sb;
+        ss.connect(audioCtx.destination);
+        ss.start(0);
+      } catch (_) {}
       try { audioCtx.resume(); } catch (_) {}
     }
     // Start synchronously inside user gesture so BGM + SFX kick in on tap #1 with 0 delay!
     unlockAndPlayPending();
   }
+  // Capture ANY first user gesture (mousedown / touchstart / click) so WebKit unlocks audio immediately!
+  ['touchstart', 'mousedown', 'click'].forEach((evName) => {
+    window.addEventListener(evName, () => {
+      if (!audioUnlocked || (audioCtx && audioCtx.state === 'suspended')) ensureAudio();
+    }, { capture: true, passive: true });
+  });
 
   function playTone(freq, dur, gainVal, type = 'sine', slideTo = null, delay = 0, forceInGesture = false) {
     if (audioMuted || !audioCtx) return;
@@ -916,7 +930,7 @@
   }
 
   function onPointerDown(e) {
-    e.preventDefault();
+    if (e.pointerType === 'touch') e.preventDefault();
     const pt = clientToLogical(e);
     if (inRect(pt, SOUND_BTN)) {
       audioMuted = !audioMuted;
