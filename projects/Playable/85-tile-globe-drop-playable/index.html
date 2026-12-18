@@ -128,19 +128,22 @@
     loadImg('U_' + ch, `assets/Alphabet_${ch}_1.png`);
   }
 
-  // Real ASMR Audio Engine (HTMLAudio BGM + WebAudio SFX with dataUriToArrayBuffer)
+  // Real ASMR Audio Engine (pre-warmed on load: HTMLAudio BGM + WebAudio SFX)
   let audioCtx = null;
   let muted = false;
   const audioBufs = {};
-  let bgmEl = null;
+  let bgmEl = new Audio(INLINED['assets/bgm.m4a'] || 'assets/bgm.m4a');
+  bgmEl.loop = true;
+  bgmEl.preload = 'auto';
+  bgmEl.volume = 0.26;
+  try { bgmEl.load(); } catch (_) {}
   let bgmStarted = false;
   const SFX_FILES = [
     ['tap', 'assets/tap.mp3'],
     ['splash', 'assets/splash.mp3'],
-    ['bomb', 'assets/bomb.mp3'],
-    ['cross', 'assets/cross.mp3'],
     ['chain', 'assets/chain.mp3'],
     ['rainbow', 'assets/rainbow.mp3'],
+    ['cross', 'assets/cross.mp3'],
     ['win', 'assets/win.mp3'],
   ];
   function dataUriToArrayBuffer(uri) {
@@ -167,10 +170,6 @@
   }
   function startBgm() {
     if (bgmStarted || muted) return;
-    if (!bgmEl) {
-      bgmEl = new Audio(INLINED['assets/bgm.mp3'] || 'assets/bgm.mp3');
-      bgmEl.loop = true;
-    }
     bgmEl.volume = muted ? 0 : 0.26;
     const p = bgmEl.play();
     if (p && typeof p.then === 'function') {
@@ -179,6 +178,18 @@
       bgmStarted = true;
     }
   }
+  // Pre-warm AudioContext & decode SFX during opening animation so tap #1 has instant SFX
+  (function prewarmAudio() {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) {
+        audioCtx = new AC();
+        loadAudioBuffers(audioCtx);
+      }
+      startBgm();
+    } catch (_) {}
+  })();
+  window.addEventListener('touchstart', () => ensureAudio(), { once: true, passive: true });
   function playBuf(key, gainVal = 0.65, rate = 1.0) {
     const ac = ensureAudio();
     const buf = audioBufs[key];
@@ -190,7 +201,11 @@
     g.gain.value = gainVal;
     src.connect(g);
     g.connect(ac.destination);
-    src.start(0);
+    if (ac.state === 'suspended') {
+      ac.resume().then(() => { try { src.start(0); } catch (_) {} }).catch(() => {});
+    } else {
+      src.start(0);
+    }
     return true;
   }
   function ensureAudio() {
@@ -256,15 +271,26 @@
     playTone(f, f * 0.68, 0.030, 0.13, 'triangle');
   }
   function playExplosion(kind) {
-    const key = kind === 'bomb' ? 'bomb' : (kind === 'chain' ? 'chain' : 'rainbow');
-    if (!playBuf(key, 0.86, 1.0)) {
-      if (kind === 'bomb') {
-        playTone(170, 42, 0.28, 0.26, 'sawtooth');
-      } else {
-        playTone(520, 1280, 0.20, 0.19, 'sine');
-      }
+    if (kind === 'bomb') {
+      // Pleasant ASMR "Ice-Crystal Pop": warm bouncy sub-pop + water splash + crystal sparkle chime
+      playTone(235, 76, 0.18, 0.24, 'sine');
+      playBuf('tap', 0.56, 0.78);
+      playBuf('splash', 0.46, 0.92);
+      [880, 1174.66, 1567.98].forEach((f, i) => playTone(f, f * 1.02, 0.16, 0.085, 'sine', i * 0.045));
+      return;
     }
-    playBuf('splash', 0.52, 1.05);
+    if (kind === 'chain') {
+      // Crisp, light electric-crystal zap (not loud/harsh)
+      if (!playBuf('chain', 0.34, 1.06)) {
+        playTone(640, 1320, 0.16, 0.14, 'sine');
+      }
+      playBuf('splash', 0.34, 1.05);
+      return;
+    }
+    if (!playBuf('rainbow', 0.50, 1.0)) {
+      playTone(520, 1280, 0.20, 0.16, 'sine');
+    }
+    playBuf('splash', 0.42, 1.05);
   }
   function playWordComplete() {
     playBuf('win', 0.78, 1.0);
@@ -377,7 +403,7 @@
         ringAngles[r] += (dir * ROT_SPEED + ringVel[r]) * dt;
         ringVel[r] *= Math.exp(-5.0 * dt);
       }
-      if (Math.abs(ringVel[r]) > 0.35) {
+      if ((endcardAt === null || t < endcardAt) && Math.abs(ringVel[r]) > 0.35) {
         ringRatchetAccum[r] += Math.abs(ringVel[r]) * dt;
         if (ringRatchetAccum[r] > 0.24) {
           ringRatchetAccum[r] = 0;
@@ -627,6 +653,10 @@
     ensureAudio();
     try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
     const p = toLocal(e);
+    if (endcardAt !== null && t >= endcardAt) {
+      dragState = { startX: p.x, startY: p.y, lastX: p.x, lastT: performance.now(), row: -1, moved: false };
+      return;
+    }
     // Find closest ring by Y (generous hit band around pinecone)
     let bestRow = 4, bestDy = 999;
     for (const [rIdx, , latY] of GLOBE_RINGS) {

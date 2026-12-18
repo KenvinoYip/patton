@@ -42,7 +42,7 @@ for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
     USED_IMAGES.append((f"assets/Alphabet_{ch}_1.png", "webp", (112, 112), 85))
 
 USED_AUDIO = [
-    ("assets/bgm.mp3", 24.0, "48k"),
+    ("assets/bgm.m4a", None, "48k"),
     ("assets/tap.mp3", None, "56k"),
     ("assets/splash.mp3", None, "56k"),
     ("assets/bomb.mp3", None, "56k"),
