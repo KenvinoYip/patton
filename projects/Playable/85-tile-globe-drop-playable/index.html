@@ -56,7 +56,7 @@
   const LEFT_WORDS = ['FOX', 'WISH', 'STAR'];
   const RIGHT_WORDS = ['BACH', 'PEARL'];
   const FILLER = 'GUHFTCNJAOPKZEXVBMSDRLQWY';
-  const ROT_SPEED = 0.09;
+  const ROT_SPEED = 0.032;
 
   // 9-ring symmetrical 3D pinecone (125 bubbles)
   const GLOBE_RINGS = [
@@ -128,16 +128,12 @@
     loadImg('U_' + ch, `assets/Alphabet_${ch}_1.png`);
   }
 
-  // Real ASMR Audio Engine (pre-warmed on load: HTMLAudio BGM + WebAudio SFX)
+  // Real ASMR Audio Engine (pre-warmed on load: WebAudio BGM + SFX, matches 84's zero-fail pipeline)
   let audioCtx = null;
   let muted = false;
   const audioBufs = {};
-  let bgmEl = new Audio(INLINED['assets/bgm.m4a'] || 'assets/bgm.m4a');
-  bgmEl.loop = true;
-  bgmEl.preload = 'auto';
-  bgmEl.volume = 0.26;
-  try { bgmEl.load(); } catch (_) {}
   let bgmStarted = false;
+  let bgmGain = null;
   const SFX_FILES = [
     ['tap', 'assets/tap.mp3'],
     ['splash', 'assets/splash.mp3'],
@@ -145,6 +141,7 @@
     ['rainbow', 'assets/rainbow.mp3'],
     ['cross', 'assets/cross.mp3'],
     ['win', 'assets/win.mp3'],
+    ['bgm', 'assets/bgm.m4a'],
   ];
   function dataUriToArrayBuffer(uri) {
     const comma = uri.indexOf(',');
@@ -164,21 +161,33 @@
         : fetch(url).then(r => r.arrayBuffer());
       abPromise
         .then(ab => ac.decodeAudioData(ab))
-        .then(buf => { audioBufs[key] = buf; })
+        .then(buf => {
+          audioBufs[key] = buf;
+          if (key === 'bgm' && !bgmStarted && !muted && ac.state === 'running') {
+            startBgm(ac);
+          }
+        })
         .catch(() => { audioBufs[key] = null; });
     }
   }
-  function startBgm() {
-    if (bgmStarted || muted) return;
-    bgmEl.volume = muted ? 0 : 0.26;
-    const p = bgmEl.play();
-    if (p && typeof p.then === 'function') {
-      p.then(() => { bgmStarted = true; }).catch(() => {});
-    } else {
-      bgmStarted = true;
-    }
+  function startBgm(ac) {
+    if (bgmStarted || muted || !ac || ac.state !== 'running') return;
+    const buf = audioBufs.bgm;
+    if (!buf || typeof buf === 'string') return;
+    bgmStarted = true;
+    const src = ac.createBufferSource();
+    src.buffer = buf;
+    src.loop = true;
+    bgmGain = ac.createGain();
+    const now = ac.currentTime;
+    bgmGain.gain.setValueAtTime(0.001, now);
+    bgmGain.gain.linearRampToValueAtTime(muted ? 0 : 0.28, now + 0.18);
+    src.connect(bgmGain);
+    bgmGain.connect(ac.destination);
+    // Start at 2.6s to skip bgm.m4a's percussive ticking intro and enter melody directly
+    src.start(0, Math.min(2.6, Math.max(0, buf.duration - 1)));
   }
-  // Pre-warm AudioContext & decode SFX during opening animation so tap #1 has instant SFX
+  // Pre-warm AudioContext & decode SFX + 203KB BGM during opening animation
   (function prewarmAudio() {
     try {
       const AC = window.AudioContext || window.webkitAudioContext;
@@ -186,7 +195,6 @@
         audioCtx = new AC();
         loadAudioBuffers(audioCtx);
       }
-      startBgm();
     } catch (_) {}
   })();
   window.addEventListener('touchstart', () => ensureAudio(), { once: true, passive: true });
@@ -218,19 +226,21 @@
       }
     }
     if (audioCtx && audioCtx.state === 'suspended') {
-      audioCtx.resume().catch(() => {});
+      audioCtx.resume().then(() => {
+        if (!bgmStarted) startBgm(audioCtx);
+      }).catch(() => {});
+    } else if (audioCtx && !bgmStarted) {
+      startBgm(audioCtx);
     }
-    if (!bgmStarted) startBgm();
     return audioCtx;
   }
   const ICON_ON = '<svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor" stroke="none"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 6a8.5 8.5 0 0 1 0 12"/></svg>';
   const ICON_OFF = '<svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor" stroke="none"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>';
   function applyMuteState() {
     muteBtn.innerHTML = muted ? ICON_OFF : ICON_ON;
-    if (bgmEl) {
-      bgmEl.volume = muted ? 0 : 0.26;
-      if (muted && !bgmEl.paused) bgmEl.pause();
-      else if (!muted && bgmStarted && bgmEl.paused) bgmEl.play().catch(() => {});
+    if (bgmGain) bgmGain.gain.value = muted ? 0 : 0.28;
+    if (!muted && audioCtx && !bgmStarted) {
+      ensureAudio();
     }
   }
   muteBtn.addEventListener('click', (e) => {
@@ -266,9 +276,36 @@
     }
     playBuf('splash', 0.48, 0.95 + (pitch - 1) * 0.5);
   }
+  let tickNoiseBuf = null;
   function playRatchetTick(step = 0) {
-    const f = Math.max(1100, 2200 - step * 90);
-    playTone(f, f * 0.68, 0.030, 0.13, 'triangle');
+    const ac = ensureAudio();
+    if (!ac || ac.state !== 'running') return;
+    if (!tickNoiseBuf) {
+      const len = Math.floor(ac.sampleRate * 0.014);
+      tickNoiseBuf = ac.createBuffer(1, len, ac.sampleRate);
+      const d = tickNoiseBuf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (len * 0.28));
+      }
+    }
+    const now = ac.currentTime;
+    const src = ac.createBufferSource();
+    src.buffer = tickNoiseBuf;
+    const flt = ac.createBiquadFilter();
+    flt.type = 'bandpass';
+    flt.frequency.setValueAtTime(2850 + (step % 5) * 160, now);
+    flt.Q.setValueAtTime(3.2, now);
+    const ng = ac.createGain();
+    ng.gain.setValueAtTime(0.14, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.014);
+    src.connect(flt);
+    flt.connect(ng);
+    ng.connect(ac.destination);
+    src.start(now);
+
+    // Subtle warm wooden/crystal gear body (replaces harsh electronic triangle beep)
+    const bodyF = 760 + (step % 5) * 35;
+    playTone(bodyF, bodyF * 0.54, 0.018, 0.055, 'sine');
   }
   function playExplosion(kind) {
     if (kind === 'bomb') {
@@ -401,14 +438,7 @@
       const dir = (r % 2 === 0) ? 1 : -1;
       if (r !== draggingRow) {
         ringAngles[r] += (dir * ROT_SPEED + ringVel[r]) * dt;
-        ringVel[r] *= Math.exp(-5.0 * dt);
-      }
-      if ((endcardAt === null || t < endcardAt) && Math.abs(ringVel[r]) > 0.35) {
-        ringRatchetAccum[r] += Math.abs(ringVel[r]) * dt;
-        if (ringRatchetAccum[r] > 0.24) {
-          ringRatchetAccum[r] = 0;
-          playRatchetTick(Math.floor(Math.random() * 6));
-        }
+        ringVel[r] *= Math.exp(-7.5 * dt);
       }
     }
 
@@ -671,7 +701,7 @@
     const nowMs = performance.now();
     const dtMove = Math.max(0.008, (nowMs - dragState.lastT) / 1000);
     const dx = p.x - dragState.lastX;
-    if (Math.hypot(p.x - dragState.startX, p.y - dragState.startY) > 6) {
+    if (!dragState.moved && Math.abs(p.x - dragState.startX) > 10) {
       dragState.moved = true;
       hasInteracted = true;
       lastActionT = t;
@@ -680,6 +710,13 @@
       const dAng = dx * 0.013;
       ringAngles[dragState.row] += dAng;
       ringVel[dragState.row] = Math.max(-5.5, Math.min(5.5, dAng / dtMove));
+      if (Math.abs(dAng) > 0.004 && (endcardAt === null || t < endcardAt)) {
+        ringRatchetAccum[dragState.row] += Math.abs(dAng);
+        if (ringRatchetAccum[dragState.row] > 0.22) {
+          ringRatchetAccum[dragState.row] = 0;
+          playRatchetTick(Math.floor(Math.random() * 6));
+        }
+      }
     }
     dragState.lastX = p.x;
     dragState.lastT = nowMs;
@@ -690,6 +727,7 @@
     if (!dragState.moved) {
       handleTap(p.x, p.y);
     }
+    ringRatchetAccum.fill(0);
     dragState = null;
   }
   canvas.addEventListener('pointerup', endDrag);
@@ -950,23 +988,32 @@
       ctx.restore();
     }
 
+    // Persistent concise hint pill between top trays and pinecone (guides swipe-back if a bubble rotates away)
+    if (t > 1.65 && endcardAt === null) {
+      const hintAlpha = !hasInteracted ? 0.96 : (0.78 + 0.14 * Math.sin(t * 2.4));
+      ctx.save();
+      ctx.globalAlpha = hintAlpha;
+      ctx.fillStyle = 'rgba(12, 42, 98, 0.86)';
+      ctx.strokeStyle = 'rgba(165, 240, 255, 0.88)';
+      ctx.lineWidth = 1.6;
+      roundRect(ctx, CX - 190, 166, 380, 40, 20, true, true);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 15.5px "Arial Rounded MT Bold", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(
+        !hasInteracted ? '↔  SWIPE RING TO SPIN  ·  TAP LETTERS' : '↺  MISSED IT? SWIPE ANY RING BACK',
+        CX, 186
+      );
+      ctx.restore();
+    }
+
     // Smooth, jump-free Swipe-to-Spin + Tap Tutorial before first interaction
     if (!hasInteracted && t > 1.65 && endcardAt === null) {
       const u = ((t - 1.65) % 1.8) / 1.8;
       const e = 0.5 - 0.5 * Math.cos(Math.PI * u);
       const fade = Math.sin(Math.PI * u);
       ctx.save();
-
-      // Instructional pill moved cleanly upward (y=166..200) into freed space above pinecone
-      ctx.fillStyle = 'rgba(12, 42, 98, 0.90)';
-      ctx.strokeStyle = 'rgba(165, 240, 255, 0.92)';
-      ctx.lineWidth = 1.8;
-      roundRect(ctx, CX - 152, 166, 304, 34, 17, true, true);
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 13px "Arial Rounded MT Bold", system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('↔  SWIPE ANY RING TO SPIN  ·  TAP LETTERS', CX, 183);
 
       // Curved swipe guide arrows across the center ring
       const swAlpha = 0.40 + 0.35 * Math.sin(t * 4.0);
