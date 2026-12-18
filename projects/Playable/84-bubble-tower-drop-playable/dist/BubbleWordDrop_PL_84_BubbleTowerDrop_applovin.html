@@ -297,13 +297,12 @@ window.__AUDIO_BANK__ = {"tap": "AAAAHGZ0eXBNNEEgAAAAAE00QSBtcDQyaXNvbQAAA0ptb29
   buildStaticSprites();
   buildBubbleSprites();
 
-  // ---- Real Sample (WebAudio for instant 5KB SFX) + Streaming HTMLAudioElement (0ms instant BGM!) ----
+  // ---- Real ASMR Audio Engine (exact 85 zero-delay pre-warmed WebAudio BGM + SFX architecture!) ----
   let audioCtx = null;
   let audioMuted = false;
-  let audioUnlocked = false;
   let introSfxStarted = false;
   let bgmStarted = false;
-  let bgmEl = null;
+  let bgmGain = null;
   const SFX_BUF = {};
 
   function b64ToArrayBuffer(b64) {
@@ -314,161 +313,154 @@ window.__AUDIO_BANK__ = {"tap": "AAAAHGZ0eXBNNEEgAAAAAE00QSBtcDQyaXNvbQAAA0ptb29
     return bytes.buffer;
   }
 
-  function initAudioEngine() {
+  function loadAudioBuffers(ac) {
     const rawBank = window.__AUDIO_BANK__ || {};
-    // 1. Preload streaming HTML5 <audio> for 50s BGM -> plays in <15ms on tap #1 without waiting for 50s PCM decode!
-    if (!bgmEl && rawBank.bgm) {
-      try {
-        bgmEl = new Audio('data:audio/mp4;base64,' + rawBank.bgm);
-        bgmEl.loop = true;
-        bgmEl.preload = 'auto';
-        bgmEl.volume = 0.30;
-        bgmEl.load();
-      } catch (_) {}
-    }
-    // 2. WebAudio for tiny SFX only (tap 5KB, boom 7KB, intro 15KB -> decodes in <10ms!)
-    if (!audioCtx) {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return;
-      audioCtx = new AC();
-      for (const key of ['tap', 'boom', 'intro']) {
-        if (!rawBank[key]) continue;
-        try {
-          audioCtx.decodeAudioData(b64ToArrayBuffer(rawBank[key]), (buf) => {
-            SFX_BUF[key] = buf;
-            if (key === 'intro' && !introSfxStarted && !audioMuted && (audioUnlocked || audioCtx.state === 'running') && t < 1.40) {
-              playIntroWaterfall(t);
-            }
-          }, () => {});
-        } catch (_) {}
-      }
+    for (const key of ['tap', 'boom', 'intro', 'bgm']) {
+      if (SFX_BUF[key] || !rawBank[key]) continue;
+      SFX_BUF[key] = 'loading';
+      Promise.resolve()
+        .then(() => b64ToArrayBuffer(rawBank[key]))
+        .then((ab) => ac.decodeAudioData(ab))
+        .then((buf) => {
+          SFX_BUF[key] = buf;
+          if (key === 'intro' && !introSfxStarted && !audioMuted && ac.state === 'running' && t < 1.40) {
+            playIntroWaterfall(t);
+          }
+          if (key === 'bgm' && !bgmStarted && !audioMuted && ac.state === 'running') {
+            startBgm(ac);
+          }
+        })
+        .catch(() => { SFX_BUF[key] = null; });
     }
   }
-  initAudioEngine();
 
-  function playSample(key, gainVal = 0.7, rate = 1.0, offset = 0, forceInGesture = false) {
-    if (audioMuted || !audioCtx || !SFX_BUF[key]) return null;
-    if (!forceInGesture && audioCtx.state !== 'running') return null;
-    try {
-      const src = audioCtx.createBufferSource();
-      src.buffer = SFX_BUF[key];
-      src.playbackRate.value = rate;
-      const g = audioCtx.createGain();
-      g.gain.value = gainVal;
-      src.connect(g); g.connect(audioCtx.destination);
-      src.start(0, Math.max(0, offset));
-      return src;
-    } catch (_) { return null; }
+  function startBgm(ac) {
+    if (bgmStarted || audioMuted || !ac || ac.state !== 'running') return;
+    const buf = SFX_BUF.bgm;
+    if (!buf || typeof buf === 'string') return;
+    bgmStarted = true;
+    const src = ac.createBufferSource();
+    src.buffer = buf;
+    src.loop = true;
+    bgmGain = ac.createGain();
+    bgmGain.gain.value = audioMuted ? 0 : 0.28;
+    src.connect(bgmGain);
+    bgmGain.connect(ac.destination);
+    src.start(0);
   }
 
-  function playIntroWaterfall(offset = 0, duration = null) {
-    if (introSfxStarted || audioMuted || !SFX_BUF.intro || !audioCtx) return;
-    if (offset >= SFX_BUF.intro.duration - 0.08) return;
+  function playIntroWaterfall(offset = 0) {
+    if (introSfxStarted || audioMuted || !audioCtx || audioCtx.state !== 'running') return;
+    const buf = SFX_BUF.intro;
+    if (!buf || typeof buf === 'string' || offset >= buf.duration - 0.08) return;
     introSfxStarted = true;
     try {
       const src = audioCtx.createBufferSource();
-      src.buffer = SFX_BUF.intro;
+      src.buffer = buf;
       const g = audioCtx.createGain();
-      const now = audioCtx.currentTime;
-      g.gain.setValueAtTime(0.95, now);
-      if (duration) {
-        g.gain.setValueAtTime(0.85, now);
-        g.gain.exponentialRampToValueAtTime(0.0001, now + duration);
-      }
+      g.gain.value = 0.92;
       src.connect(g); g.connect(audioCtx.destination);
-      src.start(0, Math.max(0, offset), duration || undefined);
+      src.start(0, Math.max(0, offset));
     } catch (_) {}
   }
 
-  function startBgmIfReady() {
-    if (bgmStarted || audioMuted || !bgmEl) return;
+  // Pre-warm AudioContext & decode SFX + trimmed 50s BGM into RAM PCM during the opening animation!
+  (function prewarmAudio() {
     try {
-      bgmEl.muted = false;
-      bgmEl.volume = 0.30;
-      const p = bgmEl.play();
-      bgmStarted = true;
-      if (p && typeof p.catch === 'function') {
-        p.catch(() => { bgmStarted = false; });
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) {
+        audioCtx = new AC();
+        loadAudioBuffers(audioCtx);
       }
-    } catch (_) { bgmStarted = false; }
+    } catch (_) {}
+  })();
+
+  function ensureAudio() {
+    if (audioMuted) return null;
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) {
+        audioCtx = new AC();
+        loadAudioBuffers(audioCtx);
+      }
+    }
+    if (audioCtx && audioCtx.state === 'suspended') {
+      audioCtx.resume().then(() => {
+        if (!introSfxStarted && t < 1.35) playIntroWaterfall(t);
+        if (!bgmStarted) startBgm(audioCtx);
+      }).catch(() => {});
+    } else if (audioCtx) {
+      if (!introSfxStarted && t < 1.35) playIntroWaterfall(t);
+      if (!bgmStarted) startBgm(audioCtx);
+    }
+    return audioCtx;
   }
 
-  function unlockAndPlayPending() {
-    if (audioMuted) return;
-    if (audioCtx && !introSfxStarted && t < 1.35) {
-      playIntroWaterfall(t);
-    }
-    startBgmIfReady();
+  ['touchstart', 'mousedown'].forEach((evName) => {
+    window.addEventListener(evName, () => ensureAudio(), { once: true, passive: true });
+  });
+
+  function startBgmIfReady() {
+    if (audioCtx && audioCtx.state === 'running' && !bgmStarted) startBgm(audioCtx);
   }
 
   function setMutedState(m) {
     audioMuted = !!m;
-    if (bgmEl) {
-      bgmEl.muted = audioMuted;
-      if (!audioMuted && bgmStarted && bgmEl.paused) {
-        try { bgmEl.play().catch(() => {}); } catch (_) {}
-      }
-    }
-    if (!audioMuted) ensureAudio();
+    if (bgmGain) bgmGain.gain.value = audioMuted ? 0 : 0.28;
+    if (!audioMuted && audioCtx && !bgmStarted) ensureAudio();
   }
   window.__PLAYABLE_SET_MUTED__ = setMutedState;
 
-  function ensureAudio() {
-    audioUnlocked = true;
-    initAudioEngine();
-    if (!audioCtx) return;
-    if (audioCtx.state === 'suspended') {
-      try {
-        // WebKit/iOS Safari official unlock trick: play a 1-sample silent buffer synchronously + resume()
-        const sb = audioCtx.createBuffer(1, 1, 22050);
-        const ss = audioCtx.createBufferSource();
-        ss.buffer = sb;
-        ss.connect(audioCtx.destination);
-        ss.start(0);
-      } catch (_) {}
-      try { audioCtx.resume(); } catch (_) {}
+  function playSample(key, gainVal = 0.75, rate = 1.0) {
+    const ac = ensureAudio();
+    const buf = SFX_BUF[key];
+    if (!ac || !buf || typeof buf === 'string') return false;
+    const src = ac.createBufferSource();
+    src.buffer = buf;
+    src.playbackRate.value = rate;
+    const g = ac.createGain();
+    g.gain.value = gainVal;
+    src.connect(g); g.connect(ac.destination);
+    if (ac.state === 'suspended') {
+      ac.resume().then(() => { try { src.start(0); } catch (_) {} }).catch(() => {});
+    } else {
+      src.start(0);
     }
-    // Start synchronously inside user gesture so BGM + SFX kick in on tap #1 with 0 delay!
-    unlockAndPlayPending();
+    return true;
   }
-  // Capture ANY first user gesture (mousedown / touchstart / click) so WebKit unlocks audio immediately!
-  ['touchstart', 'mousedown', 'click'].forEach((evName) => {
-    window.addEventListener(evName, () => {
-      if (!audioUnlocked || (audioCtx && audioCtx.state === 'suspended')) ensureAudio();
-    }, { capture: true, passive: true });
-  });
 
-  function playTone(freq, dur, gainVal, type = 'sine', slideTo = null, delay = 0, forceInGesture = false) {
-    if (audioMuted || !audioCtx) return;
-    if (!forceInGesture && audioCtx.state !== 'running') return;
-    const now = audioCtx.currentTime + delay;
-    const osc = audioCtx.createOscillator();
-    const g = audioCtx.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(freq, now);
-    if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, now + dur);
-    g.gain.setValueAtTime(0.0001, now);
-    g.gain.linearRampToValueAtTime(gainVal, now + 0.003);
-    g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
-    osc.connect(g); g.connect(audioCtx.destination);
-    osc.start(now); osc.stop(now + dur + 0.02);
+  function playTone(freq, dur, gainVal, type = 'sine', slideTo = null, delay = 0) {
+    const ac = ensureAudio();
+    if (!ac) return;
+    const fire = () => {
+      const now = ac.currentTime + delay;
+      const osc = ac.createOscillator();
+      const g = ac.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now);
+      if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, now + dur);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(gainVal, now + 0.003);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      osc.connect(g); g.connect(ac.destination);
+      osc.start(now); osc.stop(now + dur + 0.02);
+    };
+    if (ac.state === 'suspended') {
+      ac.resume().then(fire).catch(() => {});
+    } else {
+      fire();
+    }
   }
 
   const PENTATONIC = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66];
   function sfxTap(combo) {
     if (audioMuted) return;
-    initAudioEngine();
-    if (!audioCtx) return;
-    // Resume & schedule synchronously inside the user-gesture call stack so tap #1 ALWAYS plays instantaneously!
-    if (audioCtx.state === 'suspended') {
-      try { audioCtx.resume(); } catch (_) {}
-    }
     const rate = 0.94 + 0.075 * (combo % 7);
-    playSample('tap', 0.82, rate, 0, true);
+    playSample('tap', 0.82, rate);
     const f = PENTATONIC[combo % PENTATONIC.length];
-    playTone(f, 0.13, 0.14, 'triangle', f * 1.03, 0, true);
-    playTone(f * 2.0, 0.065, 0.055, 'sine', f * 2.12, 0, true);
-    playTone(f * 0.72, 0.038, 0.12, 'sine', f * 1.32, 0, true);
+    playTone(f, 0.13, 0.14, 'triangle', f * 1.03);
+    playTone(f * 2.0, 0.065, 0.055, 'sine', f * 2.12);
+    playTone(f * 0.72, 0.038, 0.12, 'sine', f * 1.32);
   }
   function sfxBowlLand(slot) {
     // Delicate water-drop "plip!" when the letter splashes into the fishpot bowl (POP -> plip double-beat!)
